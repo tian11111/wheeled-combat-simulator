@@ -3,7 +3,7 @@
 可维护、可复现、可替换控制器的桌面仿真：**.NET 8 确定性内核** + **Godot 4 .NET 3D 桌面壳** +
 **Python 策略桥**，共享同一套比赛状态协议与规则。
 
-![WushuRingSim 桌面端实况——发令准备(台面/能量块/双方出发区/操作台/事件流)](docs/images/desktop-lobby.png)
+![WushuRingSim 桌面端实况——深色精密赛控台（顶中赛况条 / 双车遥测 / 按钮化操作台 / 可折叠事件流）](docs/images/desktop-lobby.png)
 
 ## 快速开始
 
@@ -60,12 +60,22 @@ godot --path godot -- --replay-path ../replays/godot-parity-seed42.json   # 打�
 godot --path godot -- --scenario-path scenarios/wushu-ring-2026.json      # 加载指定布局场景
 ```
 
-桌面端支持 **布局编辑模式**(E 进入): 选择场地/出发区/能量块, 拖动+旋转+网格吸附,
-Ctrl+Z/Y 撤销重做, 保存/重载 `arena-layout-v1` JSON 场景并应用到仿真; 机器人可导入
-`.glb/.gltf` 外观模型(仅渲染层)。按 F10 或右上角按钮打开玻璃控制台设置页，可调整分辨率、
-全屏/UI 缩放、全部已登记仿真参数，并为双方绑定外部 Python/C# 等 JSONL 控制器；显示设置即时生效，
-其余设置（仿真参数/控制器/小车/视觉/能量块/比赛场景）应用后自动重开当前对局生效，
-回放或布局编辑中则挂到下一场或 F5 重置时生效。详见 `godot/README.md`。
+桌面端采用统一深色精密赛控台（`UiTheme.cs`）视觉体系，覆盖四块核心界面：
+
+- **比赛主界面与回放**：顶部居中赛况条（模式、阶段胶囊、等宽比分与倒计时）、左上双车遥测与明细卡、右上全按钮化操作台（发令/暂停/重置/蓝红重启/镜头/编辑/回放/设置/复盘，同时保留全部快捷键）、左下可折叠实时事件流与底部单色回放控制条。
+- **布局编辑模式（`E` 键）**：单行纤细顶栏 + 底部居中浮动上下文工具胶囊（`+ 添加块 B`、`切类型 K`、`删除块 Del`、`吸附 S`、`±5° 旋转`），支持鼠标点选拖动、网格吸附、Ctrl+Z/Y 撤销重做以及保存/重载 `arena-layout-v1` JSON；机器人可导入 `.glb/.gltf` 外观模型（仅渲染层）。
+- **系统设置弹窗（`F10`）**：宽屏左侧三分组导航栏（7 个配置页签，窄屏自动切回顶部横条），支持显示与窗口、全部已登记仿真参数、外部 Python/C# JSONL 控制器、小车/传感器/外观、视觉源、能量块及比赛场景覆盖；显示设置即时生效，其余设置应用后自动重开当前对局（回放/布局编辑中挂到下一场或 F5）。
+- **实车记录复盘**：独立只读查看巡台 CSV、`real-match-v1` JSON 位姿投影、灰度/铲下采样曲线及人工静止区间参考点；打开期间临时隐藏冻结的原比赛 HUD 并在顶部居中显示复盘模式条，绝不驱动仿真内核（详见 [`docs/REAL_MATCH_REVIEW.md`](docs/REAL_MATCH_REVIEW.md)）。
+
+| 系统设置（左侧分组导航） | 布局编辑器（单行顶栏 + 底部工具胶囊） |
+| :---: | :---: |
+| ![桌面控制台系统设置](docs/images/desktop-settings.png) | ![桌面布局编辑模式](docs/images/desktop-editor.png) |
+
+| 实车记录复盘（独立抽屉 + 顶部模式条，合成位姿示例） |
+| :---: |
+| ![桌面实车记录复盘](docs/images/desktop-real-review.png) |
+
+详见 `godot/README.md`。
 
 无头跨端一致性校验（与 Sim.Cli `replay-check` 语义一致，比对最终比分/结束原因/末帧/事件指纹）：
 
@@ -99,6 +109,7 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 - [架构与确定性契约](docs/ARCHITECTURE.md)
 - [控制器协议 decide(obs)→{v,w}](docs/CONTROLLER_PROTOCOL.md)
 - [Sim.Cli 命令参考](docs/CLI.md)
+- [实车记录复盘数据格式（real-match-v1）](docs/REAL_MATCH_REVIEW.md)
 - [移植决策记录](docs/PORTING_NOTES.md)
 - [从旧原型迁移](docs/MIGRATION.md)
 
