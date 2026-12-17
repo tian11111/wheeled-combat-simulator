@@ -1825,3 +1825,24 @@ legacy 接触默认翻转——L1+L2+L3 全开（用户拍板"都开"）
 ### Status
 
 [OK] **Completed**
+
+
+## Session 42: Pack 2: MuJoCo v2 anisotropic friction, 3-tier sparring, gauntlet and fast replay
+
+**Date**: 2026-12-17
+**Task**: Pack 2: MuJoCo v2 anisotropic friction, 3-tier sparring, gauntlet and fast replay
+**Branch**: `fix/baseline-p0-and-oracle-metrics`
+
+### Summary
+
+Completed Pack 2 (MuJoCo v2 split-step anisotropic wheel friction & 0-12 blocks, 3 pure-C# sparring styles & 4 asymmetric templates, CLI batch --record-on & Gauntlet runner, desktop one-click deterministic fast replay & save), passed real GPU window acceptance QA and 3 follow-up fixes, archived 10-02 and 12-17-pack2-mujoco-and-sparring.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ac208e3` | (see git log) |
+
+### Status
+
+[OK] **Completed**
