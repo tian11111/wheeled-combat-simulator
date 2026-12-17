@@ -117,6 +117,12 @@ public partial class SettingsPanel : Control
     private IReadOnlyDictionary<string, RobotModelConfig> _robotModels =
         new Dictionary<string, RobotModelConfig>();
     private int _preflightBusy;
+    private string? _repoRoot;
+
+    /// <summary>
+    /// 设置仓库根目录，供手动「预检」把子进程工作目录锚定到仓库根（与 CLI/实况一致）。
+    /// </summary>
+    public void SetRepoRoot(string? repoRoot) => _repoRoot = repoRoot;
 
     public event Action<DesktopSettings>? Applied;
 
@@ -908,21 +914,19 @@ public partial class SettingsPanel : Control
         AddPageHeading(root, SettingsText.ControllerTitle,
             "使用外部命令/脚本通过既有 JSONL stdio 协议控制小车，不启动 Godot 内嵌代码编辑器。外部进程拥有本机权限，请只运行可信代码。",
             Yellow);
-        root.AddChild(BuildControllerSection("我方 · BLUE（RL 展演）", RoleNames.Us,
+        root.AddChild(BuildControllerSection("我方 · BLUE", RoleNames.Us,
             SettingsText.ControllerCommandPlaceholderUs));
         root.AddChild(BuildControllerSection("对手 · RED", RoleNames.Them,
             SettingsText.ControllerCommandPlaceholderThem));
-        var infoCard = MakeSectionCard(root, "协议与展演说明", Secondary);
+        var infoCard = MakeSectionCard(root, "协议、工作目录与展演说明", Secondary);
         AddNoteLabel(infoCard,
-            "协议：每行输入 observation JSON，输出 {\"v\":...,\"w\":...,\"requestId\":...}；超时或坏行会安全回退为零动作并显示 fault。",
+            "协议：每行输入 observation JSON，输出 {\"v\":...,\"w\":...,\"requestId\":...,\"note\":\"可选调试备注\"}；超时或坏行会安全回退为零动作并显示 fault。",
             11, Secondary);
-        // 我方 external 的新语义（RL 展演）与边界：与 Main 的装配决策同一口径。
         AddNoteLabel(infoCard,
-            "我方 external = SCORE_BLOCK 展演（RL 策略）：只在 physics.backend=mujoco 的场景启用；"
-            + "legacy 场景会被拒绝并回退内置 FSM（设置仍保存，换回 mujoco 场景重应用即恢复）。"
-            + "应用设置时自动预检一次（启动→握手→立刻释放）；预检不覆盖首帧模型加载时间，建议超时 ≥ 5000 ms。"
-            + "控制器子进程以 godot/ 为工作目录，相对脚本路径写 ../tools/rl-bridge/rl_desktop_runner.py。"
-            + "展演为非门禁证据（不写回放、不晋升 fidelity）。",
+            "四档区分：「外部全赛程（Manual）」在 legacy 与 mujoco 场景下对双方完全对称可用；"
+            + "「外部 RL 展演（SCORE_BLOCK）」仅我方可用且只在 physics.backend=mujoco 场景启用（legacy 场景回退内置 FSM，展演非门禁、不写回放）。"
+            + "应用设置时自动对双方外部进程对称预检；确定性启动/协议失败单边回退，首帧加载超时保留并告警（RL 模型建议超时 ≥ 5000 ms）。"
+            + "子进程默认以仓库根为工作目录（与 CLI 写法完全一致，如 python controllers/example_controller.py；旧版 ../ 写法自动兼容并提示）。",
             11, Yellow);
         root.AddChild(new Control { SizeFlagsVertical = SizeFlags.ExpandFill });
         return scroll;
@@ -946,12 +950,19 @@ public partial class SettingsPanel : Control
         row.AddThemeConstantOverride("separation", 8);
         root.AddChild(row);
         AddLabel(row, "来源", 11, Secondary, new Vector2(42, 0));
-        var mode = MakeOption(
-            ("内置 FSM", ControllerModes.BuiltIn),
-            ("内置 MBri", ControllerModes.Mbri),
-            ("外部命令", ControllerModes.External));
-        mode.TooltipText = "内置 FSM：常规策略；内置 MBri：MBri 移植（场景内控制器）；"
-            + "外部命令：按 JSONL stdio 启动子进程，超时/坏行回退零动作。";
+        var mode = role == RoleNames.Us
+            ? MakeOption(
+                ("内置 FSM", ControllerModes.BuiltIn),
+                ("内置 MBri", ControllerModes.Mbri),
+                ("外部全赛程（Manual）", ControllerModes.External),
+                ("外部 RL 展演（SCORE_BLOCK）", ControllerModes.ExternalExhibition))
+            : MakeOption(
+                ("内置 FSM", ControllerModes.BuiltIn),
+                ("内置 MBri", ControllerModes.Mbri),
+                ("外部全赛程（Manual）", ControllerModes.External));
+        mode.TooltipText = role == RoleNames.Us
+            ? "内置 FSM：常规策略；内置 MBri：MBri 移植；外部全赛程（Manual）：legacy/mujoco 通用；外部 RL 展演：仅 mujoco 场景，预推进到 SCORE_BLOCK 后交接。"
+            : "内置 FSM：常规策略；内置 MBri：MBri 移植；外部全赛程（Manual）：按 JSONL stdio 启动子进程，legacy/mujoco 通用。";
         row.AddChild(mode);
         AddLabel(row, "超时", 11, Secondary, new Vector2(36, 0));
         var timeout = MakeSpin(1, 5000, 1, "ms");
@@ -964,10 +975,14 @@ public partial class SettingsPanel : Control
             PlaceholderText = commandPlaceholder ?? SettingsText.ControllerCommandPlaceholderThem,
             CustomMinimumSize = new Vector2(0, 34),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            TooltipText = "外部控制器启动命令；留空时使用内置 FSM。子进程工作目录为 godot/。",
+            TooltipText = "外部控制器启动命令；子进程默认以仓库根为工作目录（与 CLI 写法一致）。",
         };
         ApplyLineEditTheme(command);
         root.AddChild(command);
+        if (role == RoleNames.Us)
+        {
+            mode.ItemSelected += _ => UpdateUsControllerPlaceholder();
+        }
 
         // 发令前预检: 用正式比赛相同的桥语义做一次启动+握手+回收,
         // 让"命令不可执行/不应答"在开赛前暴露, 而不是赛后 fault。
@@ -999,12 +1014,24 @@ public partial class SettingsPanel : Control
         return panel;
     }
 
+    private void UpdateUsControllerPlaceholder()
+    {
+        if (_usCommand is null || _usMode is null)
+        {
+            return;
+        }
+        var modeId = GetSelectedId(_usMode, ControllerModes.BuiltIn);
+        _usCommand.PlaceholderText = modeId == ControllerModes.ExternalExhibition
+            ? SettingsText.ControllerCommandPlaceholderExhibition
+            : SettingsText.ControllerCommandPlaceholderUs;
+    }
+
     private void RequestPreflight(string role, OptionButton mode, LineEdit command, SpinBox timeout)
     {
         // 内置档 (FSM/MBri) 无子进程可预检: 直接给出说明, 不启动空命令。
         // 档位取义按 id (批4 R4.5), 下标只表示 UI 顺序。
         var modeId = GetSelectedId(mode, ControllerModes.BuiltIn);
-        if (modeId != ControllerModes.External)
+        if (modeId is not (ControllerModes.External or ControllerModes.ExternalExhibition))
         {
             var label = role == RoleNames.Us ? _usPreflightResult : _themPreflightResult;
             if (label is not null)
@@ -1022,10 +1049,11 @@ public partial class SettingsPanel : Control
         }
         var profile = new ControllerProfile
         {
-            Mode = ControllerModes.External,
+            Mode = modeId,
             Command = command.Text.Trim(),
             TimeoutMs = timeout.Value,
         };
+        var repoRoot = _repoRoot;
         SetPreflightBusy(true);
         var result = role == RoleNames.Us ? _usPreflightResult : _themPreflightResult;
         if (result is not null)
@@ -1035,8 +1063,11 @@ public partial class SettingsPanel : Control
         }
         Task.Run(() =>
         {
-            var outcome = ControllerPreflight.Run(profile);
-            CallDeferred(nameof(FinishPreflight), role, outcome.Ok, outcome.Message);
+            var outcome = ControllerPreflight.Run(profile, role, repoRoot);
+            var text = string.IsNullOrWhiteSpace(outcome.LegacyPathNotice)
+                ? outcome.Message
+                : $"{outcome.Message}（{outcome.LegacyPathNotice}）";
+            CallDeferred(nameof(FinishPreflight), role, outcome.Ok, text);
         });
     }
 
@@ -1244,6 +1275,7 @@ public partial class SettingsPanel : Control
         }
         LoadController(settings.UsController, _usMode, _usCommand, _usTimeout);
         LoadController(settings.ThemController, _themMode, _themCommand, _themTimeout);
+        UpdateUsControllerPlaceholder();
 
         // 批2 比赛/场景页 + 高级折叠区: 缺省档显示"跟随/全开", 不写新字段。
         var match = settings.MatchOverrides ?? new MatchOverrides();

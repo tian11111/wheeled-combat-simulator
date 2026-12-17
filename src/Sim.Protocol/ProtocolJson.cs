@@ -157,7 +157,14 @@ public static class ProtocolJson
                 };
             }
 
-            action = new RobotAction { V = v, W = w, RequestId = requestId };
+            string? note = null;
+            if (document.RootElement.TryGetProperty("note", out var noteElement)
+                && noteElement.ValueKind == JsonValueKind.String)
+            {
+                note = RobotAction.NormalizeNote(noteElement.GetString());
+            }
+
+            action = new RobotAction { V = v, W = w, RequestId = requestId, Note = note };
             return true;
         }
         catch (JsonException ex)

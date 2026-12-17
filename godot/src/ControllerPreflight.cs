@@ -24,10 +24,56 @@ public sealed record ControllerPreflightResult(bool Ok, string Message)
 {
     /// <summary>失败类别（见 <see cref="ControllerPreflightKinds"/>）；通过时为空串。</summary>
     public string FailureKind { get; init; } = "";
+
+    /// <summary>旧版 ../ 相对路径兼容提示（有值时建议用户迁到仓库根相对路径）。</summary>
+    public string? LegacyPathNotice { get; init; }
 }
 
 public static class ControllerPreflight
 {
+    /// <summary>
+    /// 构造一条字段完整的最小合法预检帧（含 opponent / sensors / rawSensors / objects，
+    /// 不含 rlObservation），确保全赛程策略（读取 opponent/sensors/objects）与 RL 展演
+    /// 桥（无 rlObservation 时零动作快速应答）均可平稳握手。
+    /// </summary>
+    public static Observation BuildProbeObservation(string role = RoleNames.Us) => new()
+    {
+        RequestId = 1,
+        Tick = 0,
+        T = 0,
+        Timer = 120,
+        Role = RoleNames.IsKnownRole(role) ? role : RoleNames.Us,
+        Scores = new Scores(),
+        Robot = new RobotView
+        {
+            X = 1.9,
+            Y = 1.9,
+            Th = 0,
+            OnPlatform = true,
+            State = "MANUAL",
+            Action = "预检握手",
+        },
+        Opponent = new OpponentView
+        {
+            X = 1.9,
+            Y = 2.5,
+            Th = Math.PI,
+            OnPlatform = true,
+            State = "SEARCH",
+        },
+        Sensors = new LegacySensors
+        {
+            GrayFront = 1000,
+            GrayRear = 1000,
+            GrayLeft = 1000,
+            GrayRight = 1000,
+            Front = 0,
+            Rear = 0,
+        },
+        RawSensors = new Dictionary<string, double>(),
+        Objects = new ObjectSet(),
+    };
+
     /// <summary>
     /// Probes one controller profile with the exact bridge semantics a real
     /// match uses (same JSONL contract, same timeout, same fault categories).
@@ -36,45 +82,74 @@ public static class ControllerPreflight
     /// timeout, dead process) fails the probe. The probe process is always
     /// reaped before returning.
     /// </summary>
-    public static ControllerPreflightResult Run(ControllerProfile profile)
+    public static ControllerPreflightResult Run(
+        ControllerProfile profile,
+        string role = RoleNames.Us,
+        string? repoRoot = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         if (!profile.IsExternal || string.IsNullOrWhiteSpace(profile.Command))
         {
-            return new(true, "内置 FSM 无需预检");
+            return new(true, profile.IsMbri ? "内置 MBri 无需预检" : "内置 FSM 无需预检");
         }
+        var workingDir = DesktopPathResolver.ResolveSubprocessWorkingDirectory(
+            profile.Command, repoRoot, Environment.CurrentDirectory, out var legacyNotice);
         ExternalControllerBridge? bridge = null;
         try
         {
-            bridge = ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs);
-            var action = bridge.Decide(new Observation { RequestId = 1 });
+            bridge = ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs, workingDir);
+            var action = bridge.Decide(BuildProbeObservation(role));
             if (bridge.Faults > 0)
             {
                 // 被丢弃的应答(非法动作行/答了别的 requestId)优先: 它比随后的应答超时
                 // 更能说明控制器坏了。
                 if (bridge.LastProtocolFault.Length > 0)
                 {
-                    return new(false, bridge.LastProtocolFault) { FailureKind = ControllerPreflightKinds.Protocol };
+                    return new(false, bridge.LastProtocolFault)
+                    {
+                        FailureKind = ControllerPreflightKinds.Protocol,
+                        LegacyPathNotice = legacyNotice,
+                    };
                 }
                 // 进程已退出(开始写之后才死)也算启动类确定性失败, 不能落进"加载慢"的超时桶。
                 if (!bridge.IsRunning)
                 {
                     var dead = bridge.LastFault.Length > 0 ? bridge.LastFault : "控制器进程已退出";
-                    return new(false, dead) { FailureKind = ControllerPreflightKinds.Launch };
+                    return new(false, dead)
+                    {
+                        FailureKind = ControllerPreflightKinds.Launch,
+                        LegacyPathNotice = legacyNotice,
+                    };
                 }
                 var message = bridge.LastFault.Length > 0 ? bridge.LastFault : "控制器未按协议应答";
-                return new(false, message) { FailureKind = ClassifyFault(bridge.LastFault) };
+                return new(false, message)
+                {
+                    FailureKind = ClassifyFault(bridge.LastFault),
+                    LegacyPathNotice = legacyNotice,
+                };
             }
             if (!double.IsFinite(action.V) || !double.IsFinite(action.W))
             {
-                return new(false, "控制器返回非有限动作") { FailureKind = ControllerPreflightKinds.Protocol };
+                return new(false, "控制器返回非有限动作")
+                {
+                    FailureKind = ControllerPreflightKinds.Protocol,
+                    LegacyPathNotice = legacyNotice,
+                };
             }
-            return new(true, $"握手成功 v={action.V:0.###} w={action.W:0.###}");
+            var noteSuffix = RobotAction.NormalizeNote(action.Note) is { } note ? $" · {note}" : "";
+            return new(true, $"握手成功 v={action.V:0.###} w={action.W:0.###}{noteSuffix}")
+            {
+                LegacyPathNotice = legacyNotice,
+            };
         }
         catch (Exception error)
         {
             // 启动失败（坏命令行/文件不存在/无权限）是确定性失败。
-            return new(false, error.Message) { FailureKind = ControllerPreflightKinds.Launch };
+            return new(false, error.Message)
+            {
+                FailureKind = ControllerPreflightKinds.Launch,
+                LegacyPathNotice = legacyNotice,
+            };
         }
         finally
         {

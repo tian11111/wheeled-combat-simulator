@@ -16,7 +16,11 @@ public static class ControllerModes
     /// <summary>MBri 移植内置控制器 (场景 vehicles[].controller = "mbri")。</summary>
     public const string Mbri = VehicleControllers.Mbri;
 
+    /// <summary>通用外部全赛程控制器 (Manual 模式, legacy/mujoco 及我方/对手对称可用)。</summary>
     public const string External = "external";
+
+    /// <summary>我方专属 MuJoCo SCORE_BLOCK RL 展演交接模式 (预推进到 SCORE_BLOCK 后注入 11 维观测)。</summary>
+    public const string ExternalExhibition = "external_exhibition";
 }
 
 public static class DisplayModes
@@ -57,7 +61,11 @@ public sealed record ControllerProfile
 
     public double TimeoutMs { get; init; } = 100;
 
-    public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal);
+    public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal)
+        || string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
+
+    /// <summary>我方 MuJoCo SCORE_BLOCK RL 展演模式（仍需外部命令与超时配置）。</summary>
+    public bool IsExhibition => string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
 
     /// <summary>MBri 移植内置控制器档 (不需要命令/超时, 不启动子进程)。</summary>
     public bool IsMbri => string.Equals(Mode, ControllerModes.Mbri, StringComparison.Ordinal);
@@ -388,9 +396,14 @@ public sealed record DesktopSettings
                 yield return $"settings: {name} must be present.";
                 continue;
             }
-            if (profile.Mode is not (ControllerModes.BuiltIn or ControllerModes.Mbri or ControllerModes.External))
+            if (profile.Mode is not (ControllerModes.BuiltIn or ControllerModes.Mbri
+                or ControllerModes.External or ControllerModes.ExternalExhibition))
             {
-                yield return $"settings: {name}.mode must be 'builtin', 'mbri' or 'external'.";
+                yield return $"settings: {name}.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'.";
+            }
+            if (name == "themController" && profile.IsExhibition)
+            {
+                yield return "settings: themController.mode 'external_exhibition' is only supported for usController.";
             }
             if (profile.IsExternal && string.IsNullOrWhiteSpace(profile.Command))
             {
@@ -648,7 +661,7 @@ public sealed record DesktopSettings
     /// 实例, 绝不跨场复用(与 VehicleSettings.ApplyVehicleOverrides 同样的"仅显式
     /// 非默认设置才生效"范围语义)。
     /// </summary>
-    public Func<IVisionAdapter?>? CreateVisionFactory()
+    public Func<IVisionAdapter?>? CreateVisionFactory(string? repoRoot = null, Action<string>? onNotice = null)
     {
         var vision = Vision ?? new VisionSettings();
         switch (vision.Source)
@@ -657,23 +670,36 @@ public sealed record DesktopSettings
                 return null;
             case VisionSources.VisionReplay:
             {
-                var package = VisionEvidencePackage.Load(vision.EvidencePath);
+                var evidencePath = DesktopPathResolver.ResolveDirectoryPath(
+                    vision.EvidencePath, Environment.CurrentDirectory, repoRoot);
+                var package = VisionEvidencePackage.Load(evidencePath);
                 var session = package.SelectSession(null);
                 return () => package.CreateAdapter(session, vision.MaxAgeMs);
             }
             case VisionSources.LiveBridge:
             {
+                var csvPath = DesktopPathResolver.ResolveFilePath(
+                    vision.CsvPath, Environment.CurrentDirectory, repoRoot);
                 // 预检一次让坏路径/非方言 CSV 在"应用设置"时暴露; 源带释放游标, 每场
                 // 必须从磁盘重读(第二次走 OS 缓存, 只剩解析成本), 不复用游标。
-                _ = CsvStreamSource.Load(vision.CsvPath);
-                return () => new LiveVisionBridge(CsvStreamSource.Load(vision.CsvPath), vision.MaxAgeMs);
+                _ = CsvStreamSource.Load(csvPath);
+                return () => new LiveVisionBridge(CsvStreamSource.Load(csvPath), vision.MaxAgeMs);
             }
             case VisionSources.LiveProcess:
             {
+                var workingDir = DesktopPathResolver.ResolveSubprocessWorkingDirectory(
+                    vision.ProcessCommand, repoRoot, Environment.CurrentDirectory, out var legacyNotice);
+                if (legacyNotice is not null)
+                {
+                    onNotice?.Invoke(legacyNotice);
+                }
                 // 预检: 启动一次进程源再立即释放 —— 坏命令行/进程起不来在"应用设置"时
                 // 响亮暴露(同 CSV 预检先例); 每场新起进程, 旧场适配器由 MatchSession 释放。
-                using var probe = ExternalProcessStreamSource.Start(vision.ProcessCommand);
-                return () => new LiveVisionBridge(ExternalProcessStreamSource.Start(vision.ProcessCommand), vision.MaxAgeMs);
+                using var probe = ExternalProcessStreamSource.Start(
+                    vision.ProcessCommand, workingDirectory: workingDir);
+                return () => new LiveVisionBridge(
+                    ExternalProcessStreamSource.Start(vision.ProcessCommand, workingDirectory: workingDir),
+                    vision.MaxAgeMs);
             }
             default:
                 throw new InvalidOperationException(

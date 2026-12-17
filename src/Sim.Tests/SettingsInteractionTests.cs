@@ -266,8 +266,9 @@ public sealed class SettingsInteractionTests
         { "settings: vision.maxAgeMs must be between 1 and 5000.", "帧过期窗口必须在 1–5000 ms 之间。" },
         { "settings: usController must be present.", "缺少控制器设置（usController）。" },
         { "settings: themController must be present.", "缺少控制器设置（themController）。" },
-        { "settings: usController.mode must be 'builtin', 'mbri' or 'external'.", "我方控制器来源不受支持：只能为 builtin / mbri / external。" },
-        { "settings: themController.mode must be 'builtin', 'mbri' or 'external'.", "对手控制器来源不受支持：只能为 builtin / mbri / external。" },
+        { "settings: usController.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'.", "我方控制器来源不受支持：只能为 builtin / mbri / external / external_exhibition。" },
+        { "settings: themController.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'.", "对手控制器来源不受支持：只能为 builtin / mbri / external / external_exhibition。" },
+        { "settings: themController.mode 'external_exhibition' is only supported for usController.", "SCORE_BLOCK RL 展演（external_exhibition）仅支持我方控制器。" },
         { "settings: usController.command is required for an external controller.", "我方选择外部命令时必须填写启动命令。" },
         { "settings: themController.command is required for an external controller.", "对手选择外部命令时必须填写启动命令。" },
         { "settings: usController.timeoutMs must be between 1 and 5000.", "我方控制器超时必须在 1–5000 ms 之间。" },
@@ -331,6 +332,16 @@ public sealed class SettingsInteractionTests
             };
             AssertAllLocalized(missingPath);
         }
+
+        var themExhibition = DesktopSettings.Default with
+        {
+            ThemController = new ControllerProfile
+            {
+                Mode = ControllerModes.ExternalExhibition,
+                Command = "python controllers/example_controller.py",
+            },
+        };
+        AssertAllLocalized(themExhibition);
     }
 
     private static void AssertAllLocalized(DesktopSettings settings)
@@ -371,7 +382,7 @@ public sealed class SettingsInteractionTests
     }
 
     /// <summary>Validate 区域里 "settings: " 字面量的对照数量 (模板增删必须先改映射并更新此数)。</summary>
-    private const int ValidateTemplateCount = 28;
+    private const int ValidateTemplateCount = 29;
 
     private static List<string> ScanValidateMessageLiterals()
     {

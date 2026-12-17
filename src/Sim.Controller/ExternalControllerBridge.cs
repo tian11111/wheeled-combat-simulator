@@ -87,13 +87,17 @@ public sealed class ExternalControllerBridge : IControllerAdapter, IDisposable
         => Volatile.Read(ref _disposed) == 0 && !_process.HasExited;
 
     /// <summary>Launches an executable plus optional arguments from a command string.</summary>
-    public static ExternalControllerBridge Start(string command, double timeoutMs)
+    /// <param name="command">Executable and arguments.</param>
+    /// <param name="timeoutMs">Per-frame stdin write and stdout response deadline in ms.</param>
+    /// <param name="workingDirectory">Optional working directory for the child process (null = inherit parent CWD).</param>
+    public static ExternalControllerBridge Start(string command, double timeoutMs, string? workingDirectory = null)
     {
         var (fileName, arguments) = SplitCommand(command);
         if (string.IsNullOrWhiteSpace(fileName))
         {
             throw new ArgumentException("Controller command must not be empty.", nameof(command));
         }
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         var info = new ProcessStartInfo
         {
             FileName = fileName,
@@ -103,11 +107,15 @@ public sealed class ExternalControllerBridge : IControllerAdapter, IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = false,
             CreateNoWindow = true,
-            // JSONL 契约固定 UTF-8 (docs/CONTROLLER_PROTOCOL.md): 不显式设置时 .NET 用
-            // Console.InputEncoding, 随宿主控制台代码页变化(中文 Windows 控制台是 cp936),
-            // obs 里的中文标签会被写成乱码。ASCII 动作行字节不变, 既有语义不变。
-            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            // JSONL 契约固定 UTF-8 (docs/CONTROLLER_PROTOCOL.md): 双向显式 UTF-8,
+            // 避免中文 Windows cp936 导致 obs 中文标签或外部策略直出的 UTF-8 note 乱码。
+            StandardInputEncoding = utf8NoBom,
+            StandardOutputEncoding = utf8NoBom,
         };
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            info.WorkingDirectory = workingDirectory;
+        }
         var process = Process.Start(info)
             ?? throw new InvalidOperationException($"failed to start controller process: {command}");
         return new ExternalControllerBridge(process, TimeSpan.FromMilliseconds(timeoutMs));

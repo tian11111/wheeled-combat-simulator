@@ -64,10 +64,11 @@ public partial class Main : Node
     private bool _matchOverrideScenarioFailed;
     private DesktopLiveDriver? _liveDriver;
     private Snapshot? _driverSnapshot;
-    // 控制器装配（我方 external = SCORE_BLOCK 展演）: 决策/解析在 ControllerWiring
-    // 纯文件, 应用设置时预检一次(结论缓存在 _usPreflight, 供后续场次复用)。
+    // 控制器装配（4 档拆分 + 双方对称预检）: 决策/解析在 ControllerWiring 纯文件,
+    // 应用设置时对双方外部进程各预检一次(结论缓存在 _usPreflight/_themPreflight)。
     private ControllerAssignment _controllerAssignment = ControllerAssignment.BuiltIn;
     private ControllerPreflightResult? _usPreflight;
+    private ControllerPreflightResult? _themPreflight;
     private bool _pendingMatchSettings;
     private Dictionary<string, RobotModelConfig>? _robotModels;
     private string? _robotModelsPath;
@@ -89,6 +90,7 @@ public partial class Main : Node
     private readonly List<string> _eventBuffer = [];
     private long _lastEventTick = -1;
     private SessionMode _lastEventMode;
+    private bool _debugOverlayEnabled;
 
     public override void _Ready()
     {
@@ -158,6 +160,7 @@ public partial class Main : Node
         // The modal must be a direct CanvasLayer child. HudPanel is a layout
         // control for the anchored cards, not the full-screen input root.
         GetNode<CanvasLayer>("Hud").AddChild(_settingsPanel);
+        _settingsPanel.SetRepoRoot(RepoRootPath());
         _settingsPanel.SetUiScale(_settings.UiScale);
         _settingsPanel.Applied += ApplyDesktopSettings;
         _settingsPanel.RobotModelsApplied += SaveRobotModels;
@@ -169,6 +172,7 @@ public partial class Main : Node
         _settingsPanel.PreflightCompleted += (role, ok, message)
             => _hud.ShowPreflightNotice(role, ok, message);
         _hud.ConfigureSettings(OpenSettings);
+        _hud.ConfigureDebugOverlay(ToggleDebugOverlay);
         _realReview = new RealMatchReviewPanel { Name = "RealMatchReviewPanel" };
         GetNode<CanvasLayer>("Hud").AddChild(_realReview);
         _realReview.SetUiScale(_settings.UiScale);
@@ -229,6 +233,12 @@ public partial class Main : Node
         if (_session.Mode == SessionMode.Live && !smokeMode)
         {
             StartLiveDriverIfConfigured(scenario);
+        }
+
+        if (Array.IndexOf(userArgs, "--debug-overlay") >= 0)
+        {
+            _debugOverlayEnabled = true;
+            GD.Print("[shell] --debug-overlay: 已开启 3D 传感器/速度调试叠加层");
         }
 
         if (string.IsNullOrEmpty(autoReplay) && Array.IndexOf(userArgs, "--auto-arm") >= 0)
@@ -1307,7 +1317,13 @@ public partial class Main : Node
     {
         try
         {
-            _visionFactory = _settings.CreateVisionFactory();
+            _visionFactory = _settings.CreateVisionFactory(
+                RepoRootPath(),
+                notice =>
+                {
+                    GD.Print($"[vision] {notice}");
+                    _hud?.ShowNotice(notice, ok: true);
+                });
             var source = _settings.Vision?.Source ?? VisionSources.ClassifyRate;
             GD.Print(source == VisionSources.ClassifyRate
                 ? "[vision] 视觉源: 默认 classifyRate 桩 (不注入 adapter)"
@@ -1325,23 +1341,39 @@ public partial class Main : Node
 
     /// <summary>
     /// 控制器来源装配（无引擎决策/解析在 ControllerWiring，纯逻辑可单测）:
-    /// 我方 external = SCORE_BLOCK 展演，只在 mujoco 场景启用；应用设置时按 liveProcess
-    /// 视觉源先例预检一次（启动→握手→立刻释放，坏命令当场响亮报错）。拒绝/回退只影响
-    /// 本场，设置本身照旧保存 —— 换回 mujoco 场景或修好命令后重新应用即恢复。
+    /// 双方 external（通用全赛程）与我方 external_exhibition（MuJoCo SCORE_BLOCK 展演）
+    /// 在应用设置时对称预检一次（启动→合法最小帧握手→立刻释放，子进程默认工作目录为仓库根）。
+    /// 拒绝/回退只影响本场，设置本身照旧保存。
     /// </summary>
     private ControllerAssignment RebuildControllerWiring(Scenario scenario, bool probeExternal)
     {
+        var repoRoot = RepoRootPath();
         var us = _settings.UsController ?? new ControllerProfile();
+        var them = _settings.ThemController ?? new ControllerProfile();
         if (!ControllerWiring.IsRunnableExternal(us))
         {
             _usPreflight = null;
         }
-        else if (probeExternal && ControllerWiring.ScenarioSupportsExhibition(scenario))
+        else if (probeExternal && (!us.IsExhibition || ControllerWiring.ScenarioSupportsExhibition(scenario)))
         {
-            _usPreflight = ControllerPreflight.Run(us);
+            _usPreflight = ControllerPreflight.Run(us, RoleNames.Us, repoRoot);
         }
-        return ControllerWiring.Resolve(scenario, us, _settings.ThemController,
-            ControllerWiring.IsRunnableExternal(us) ? _usPreflight : null);
+
+        if (!ControllerWiring.IsRunnableExternal(them))
+        {
+            _themPreflight = null;
+        }
+        else if (probeExternal && !them.IsExhibition)
+        {
+            _themPreflight = ControllerPreflight.Run(them, RoleNames.Them, repoRoot);
+        }
+
+        return ControllerWiring.Resolve(
+            scenario,
+            us,
+            them,
+            ControllerWiring.IsRunnableExternal(us) ? _usPreflight : null,
+            ControllerWiring.IsRunnableExternal(them) ? _themPreflight : null);
     }
 
     /// <summary>装配结果送控制台与 HUD：拒绝/预检告警红色响亮、正常绿色。</summary>
@@ -1349,7 +1381,7 @@ public partial class Main : Node
     {
         var assignment = _controllerAssignment;
         var us = ControllerWiring.DescribeSource(assignment.Us);
-        if (assignment.Notice?.IsRejection == true)
+        if (assignment.UsNotice?.IsRejection == true)
         {
             us += "（外部控制器被拒绝）";
         }
@@ -1358,6 +1390,10 @@ public partial class Main : Node
             us += "（SCORE_BLOCK 展演）";
         }
         var them = ControllerWiring.DescribeSource(assignment.Them);
+        if (assignment.ThemNotice?.IsRejection == true)
+        {
+            them += "（外部控制器被拒绝）";
+        }
         _hud?.UpdateControllerSources(us, them, assignment.Notice?.IsRejection == true);
         if (assignment.Notice is { } notice)
         {
@@ -1516,26 +1552,12 @@ public partial class Main : Node
         }
     }
 
-    // 命令行相对路径解析: `--path godot` 会把进程 CWD 带进 godot/ 子目录, 用户在
-    // 仓库根敲的 `--scenario-path scenarios/x.json` 曾被解析成 godot/scenarios/...
-    // 而启动失败(2026-09-30 目检发现)。输入路径按 "CWD → res:// 父目录(仓库根)"
-    // 顺序做存在性锚定; 两处都不存在(输出类或新建文件)时保持 CWD 解析的现状
-    // 语义, 由后续 IO 用完整路径报错。
+    private static string RepoRootPath()
+        => Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
+
+    // 命令行相对路径解析: 统一走无 Godot 依赖的 DesktopPathResolver（CWD → 仓库根）。
     private static string ResolveUserPath(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw) || Path.IsPathRooted(raw))
-        {
-            return raw;
-        }
-        var cwdCandidate = Path.GetFullPath(raw);
-        if (File.Exists(cwdCandidate))
-        {
-            return cwdCandidate;
-        }
-        var repoRoot = Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
-        var repoCandidate = Path.GetFullPath(Path.Combine(repoRoot, raw));
-        return File.Exists(repoCandidate) ? repoCandidate : cwdCandidate;
-    }
+        => DesktopPathResolver.ResolveFilePath(raw, System.Environment.CurrentDirectory, RepoRootPath());
 
     private Scenario BuildLiveScenarioFromTemplate()
     {
@@ -1589,7 +1611,8 @@ public partial class Main : Node
         StopLiveDriver();
         _driverSnapshot = null;
         _liveDriver = new DesktopLiveDriver(scenario, assignment.Us, assignment.Them,
-            _visionFactory, assignment.Exhibition, _settings.CreateContactResolveOptions());
+            _visionFactory, assignment.Exhibition, _settings.CreateContactResolveOptions(),
+            RepoRootPath());
         _liveDriver.Start();
         GD.Print("[controller] 已启动桌面后台 driver；实况渲染线程不等待外部策略");
     }
@@ -2116,13 +2139,13 @@ public partial class Main : Node
 
         if (_realReview.IsOpen)
         {
-            Present(EmptyFrame());
+            Present(EmptyFrame(), null);
         }
         else if (_editor.Active)
         {
             // 编辑模式: 只展示草稿预览帧, 不推进任何仿真时钟。
             Present(_editor.PreviewFrame
-                ?? SnapshotView.From(_session.Engine.CommitSnapshot(), _session.Engine.Scenario.Field.PlatformHeight));
+                ?? SnapshotView.From(_session.Engine.CommitSnapshot(), _session.Engine.Scenario.Field.PlatformHeight), null);
         }
         else if (_session.Mode == SessionMode.Live)
         {
@@ -2134,15 +2157,15 @@ public partial class Main : Node
                 }
                 Present(_driverSnapshot is { } latestDriver
                     ? Project(latestDriver)
-                    : EmptyFrame());
+                    : EmptyFrame(), _driverSnapshot);
             }
             else if (_session.StepLive(delta, out var snapshot))
             {
-                Present(snapshot is not null ? Project(snapshot) : EmptyFrame());
+                Present(snapshot is not null ? Project(snapshot) : EmptyFrame(), snapshot);
             }
             else
             {
-                Present(_session.LatestSnapshot is { } snap ? Project(snap) : EmptyFrame());
+                Present(_session.LatestSnapshot is { } snap ? Project(snap) : EmptyFrame(), _session.LatestSnapshot);
             }
         }
         else
@@ -2164,7 +2187,10 @@ public partial class Main : Node
                 _replayAlphaAccumulator = Math.Min(
                     1.0, _replayAlphaAccumulator + ReplayAlphaSettlePerSecond * delta);
             }
-            Present(_session.ReplayFrame(_replayAlphaAccumulator));
+            var replaySnapshot = _session.ReplayCache.Count > 0
+                ? _session.ReplayCache[Math.Clamp(_session.ReplayIndex, 0, _session.ReplayCache.Count - 1)]
+                : null;
+            Present(_session.ReplayFrame(_replayAlphaAccumulator), replaySnapshot);
         }
 
         TickCapture();
@@ -2305,11 +2331,15 @@ public partial class Main : Node
     private static readonly Color UsColor = new(0.28f, 0.48f, 0.95f);
     private static readonly Color ThemColor = new(0.92f, 0.30f, 0.28f);
 
-    private void Present(RenderFrame frame)
+    private void Present(RenderFrame frame, Snapshot? snapshot)
     {
         // 布局编辑器拥有鼠标时 (选择/拖动), 相机指针处理必须让位。
         _camera.PointerInputEnabled = !_editor.Active;
         _visualizer.ShowFrame(frame);
+        var overlayFrame = _debugOverlayEnabled && !_realReview.IsOpen && !_editor.Active && snapshot is not null
+            ? DebugOverlayProjection.From(snapshot, _session.Engine.Scenario.Field.PlatformHeight)
+            : null;
+        _visualizer.ShowDebugOverlay(overlayFrame);
         if (_realReview.IsOpen)
         {
             _hud.SetRealReviewMode(true, _realReview.DrawerWidth);
@@ -2334,6 +2364,14 @@ public partial class Main : Node
         _hud.UpdateEditor(_editor.Active, _editor.SelectedLabel, _editor.InspectorLine,
             _editor.StatusLine, _editor.CanApplyNow, _editor.HasSelectedBlock, _editor.SnapEnabled);
         _hud.UpdateControllerStatus(_liveDriver?.Status);
+        _hud.UpdateDebugOverlay(_debugOverlayEnabled, overlayFrame);
+    }
+
+    private void ToggleDebugOverlay()
+    {
+        _debugOverlayEnabled = !_debugOverlayEnabled;
+        GD.Print($"[debug-overlay] 3D 传感器/速度调试叠加层: {(_debugOverlayEnabled ? "开启" : "关闭")}");
+        _hud?.ShowNotice(_debugOverlayEnabled ? "已开启 3D 传感器/速度调试叠加层 (F3)" : "已关闭 3D 调试叠加层 (F3)", 2.5);
     }
 
     /// <summary>
@@ -2392,6 +2430,10 @@ public partial class Main : Node
         if (Input.IsActionJustPressed("camera_cycle"))
         {
             _camera.CycleMode();
+        }
+        if (Input.IsActionJustPressed("debug_overlay_toggle") && !_editor.Active)
+        {
+            ToggleDebugOverlay();
         }
         if (_editor.Active)
         {

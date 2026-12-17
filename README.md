@@ -77,6 +77,15 @@ godot --path godot -- --scenario-path scenarios/wushu-ring-2026.json      # 加�
 
 详见 `godot/README.md`。
 
+## 快速运行
+
+Windows 桌面端一键环境自检与启动（自动定位便携 `.NET 8 SDK`、绕过 WinGet 软链找到真实 Godot 4 .NET 可执行文件并检测 Python UTF-8）：
+
+```powershell
+.\scripts\run-desktop.ps1 -Check
+.\scripts\run-desktop.ps1 -Build
+```
+
 无头跨端一致性校验（与 Sim.Cli `replay-check` 语义一致，比对最终比分/结束原因/末帧/事件指纹）：
 
 ```bash
@@ -97,6 +106,7 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 | `src/Sim.Tests` | xUnit 回归 |
 | `godot/` | Godot 4 .NET 桌面壳（已编译验证，见 `godot/README.md`） |
 | `controllers/` | 示例外部策略（JSONL stdio） |
+| `scripts/` | 桌面端一键启动与环境自检脚本（`run-desktop.ps1`） |
 | `scenarios/` | 固定布局回归场景 |
 | `telemetry/` | 真机遥测实验规范与模板（数据在 `telemetry/data/`，不入库） |
 | `replays/` | 回放文件（不入库） |
@@ -115,12 +125,12 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 
 ## 已知局限
 
-以下是项目的真实能力边界（2026-10-03），按对用户的影响排序：
+以下是项目的真实能力边界（2026-12-17 核对），按对用户的影响排序：
 
 **强化学习（试点）**
 
 - RL 策略整体仍**不敌内置 FSM**：历史多轮训练的盲验/门槛未通过（详见上文 RL 试点小节与归档报告）。物理域校准后所有旧 checkpoint 失效；最新探索轮（随机块域随机化 + aggression 奖励变体）产出了项目首个过 gate 的 checkpoint（推块数追平 FSM、掉台更少），但训练后期会衰减回"保台读秒"的保守策略，奖励侧修法已确认收益递减，根治需要行为克隆热启动等结构手段（未立项）。
-- RL 的 11 维观测包含仿真真值块坐标（特权状态），训练出的策略**不能直接部署到真机**；外部 RL 控制器只在 MuJoCo 场景可用（legacy 场景明确拒绝并回退内置 FSM）。
+- RL 的 11 维观测包含仿真真值块坐标（特权状态），训练出的策略**不能直接部署到真机**；桌面端已将「外部全赛程（Manual）」与「外部 RL 展演（SCORE_BLOCK）」拆分为独立档位，其中 RL 展演仍只在 MuJoCo 场景可用（legacy 场景明确拒绝并回退内置 FSM）。
 - RL 与物理参数强耦合：物理标定/模型一变，旧 checkpoint 全部失效，需要重训（2026-10 已发生一次）。
 
 **上台与运动保真度**

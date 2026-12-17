@@ -60,6 +60,11 @@ public partial class ArenaVisualizer : Node3D
     // 登台指示环的两种状态材质：懒创建一次，ApplyRobot 只切换指向（避免逐帧新建）。
     private StandardMaterial3D? _ringMaterialOn;
     private StandardMaterial3D? _ringMaterialOff;
+    private MeshInstance3D? _debugLinesNode;
+    private MeshInstance3D? _debugMarkersNode;
+    private ImmediateMesh? _debugLinesMesh;
+    private ImmediateMesh? _debugMarkersMesh;
+    private StandardMaterial3D? _debugOverlayMaterial;
     private Texture2D? _buffBlockTexture;
     private Texture2D? _debuffBlockTexture;
     private ArrayMesh? _energyBlockMesh;
@@ -96,6 +101,7 @@ public partial class ArenaVisualizer : Node3D
         // 机器人在 Configure 时按场景碰撞半径构建; 未配置时保持空场景。
         _arenaRoot = new Node3D { Name = "ArenaRoot" };
         AddChild(_arenaRoot);
+        EnsureDebugOverlayNodes();
     }
 
     /// <summary>Rebuilds the static arena geometry (and robot visuals on first call) from a scenario.</summary>
@@ -551,6 +557,252 @@ public partial class ArenaVisualizer : Node3D
         {
             _blockNodes[i].Visible = false;
         }
+    }
+
+    /// <summary>
+    /// 渲染 F3 传感器/运动调试叠加层（纯表现层，只消费只读快照投影，实况与回放通用）。
+    /// 传入 null 时隐藏全部调试网格，关闭状态下零每帧开销。
+    /// </summary>
+    public void ShowDebugOverlay(DebugOverlayFrame? overlay)
+    {
+        EnsureDebugOverlayNodes();
+        if (_debugLinesNode is null || _debugMarkersNode is null
+            || _debugLinesMesh is null || _debugMarkersMesh is null)
+        {
+            return;
+        }
+
+        if (overlay is null)
+        {
+            _debugLinesNode.Visible = false;
+            _debugMarkersNode.Visible = false;
+            return;
+        }
+
+        _debugLinesMesh.ClearSurfaces();
+        _debugMarkersMesh.ClearSurfaces();
+
+        var hasLines = false;
+        var hasMarkers = false;
+        var lineVertices = new List<(Vector3 Pos, Color Color)>(128);
+        var markerVertices = new List<(Vector3 Pos, Color Color)>(192);
+
+        EmitRobotDebugOverlay(overlay.Us, UsColor, lineVertices, markerVertices);
+        EmitRobotDebugOverlay(overlay.Them, ThemColor, lineVertices, markerVertices);
+
+        if (lineVertices.Count >= 2)
+        {
+            _debugLinesMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
+            foreach (var (pos, color) in lineVertices)
+            {
+                _debugLinesMesh.SurfaceSetColor(color);
+                _debugLinesMesh.SurfaceAddVertex(pos);
+            }
+            _debugLinesMesh.SurfaceEnd();
+            hasLines = true;
+        }
+
+        if (markerVertices.Count >= 3)
+        {
+            _debugMarkersMesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+            foreach (var (pos, color) in markerVertices)
+            {
+                _debugMarkersMesh.SurfaceSetColor(color);
+                _debugMarkersMesh.SurfaceAddVertex(pos);
+            }
+            _debugMarkersMesh.SurfaceEnd();
+            hasMarkers = true;
+        }
+
+        _debugLinesNode.Visible = hasLines;
+        _debugMarkersNode.Visible = hasMarkers;
+    }
+
+    private void EnsureDebugOverlayNodes()
+    {
+        if (_debugLinesNode is not null)
+        {
+            return;
+        }
+        _debugOverlayMaterial = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            NoDepthTest = false,
+            RenderPriority = 5,
+        };
+        _debugLinesMesh = new ImmediateMesh();
+        _debugLinesNode = new MeshInstance3D
+        {
+            Name = "DebugOverlayLines",
+            Mesh = _debugLinesMesh,
+            MaterialOverride = _debugOverlayMaterial,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
+        AddChild(_debugLinesNode);
+
+        _debugMarkersMesh = new ImmediateMesh();
+        _debugMarkersNode = new MeshInstance3D
+        {
+            Name = "DebugOverlayMarkers",
+            Mesh = _debugMarkersMesh,
+            MaterialOverride = _debugOverlayMaterial,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
+        AddChild(_debugMarkersNode);
+    }
+
+    private static void EmitRobotDebugOverlay(
+        DebugRobotOverlay? robot,
+        Color teamColor,
+        List<(Vector3 Pos, Color Color)> lines,
+        List<(Vector3 Pos, Color Color)> markers)
+    {
+        if (robot is null)
+        {
+            return;
+        }
+
+        foreach (var sensor in robot.Sensors)
+        {
+            var origin = ToGodotVec(sensor.Origin);
+            if (sensor.RayEnd is { } rayEnd)
+            {
+                var end = ToGodotVec(rayEnd);
+                var rayColor = sensor.Disabled
+                    ? new Color(0.45f, 0.48f, 0.54f, 0.30f)
+                    : sensor.Triggered
+                        ? new Color(1.00f, 0.76f, 0.14f, 0.96f)
+                        : new Color(0.26f, 0.78f, 0.98f, 0.48f);
+                AddSegment(lines, origin, end, rayColor);
+                AddHorizontalDiamond(markers, origin, 0.011f, rayColor);
+
+                if (sensor.Triggered && !sensor.Disabled)
+                {
+                    AddCrossTick(lines, end, 0.022f, rayColor);
+                }
+                if (sensor.FovLeftEnd is { } left && sensor.FovRightEnd is { } right)
+                {
+                    var fovColor = rayColor with { A = sensor.Triggered ? 0.55f : 0.24f };
+                    var leftV = ToGodotVec(left);
+                    var rightV = ToGodotVec(right);
+                    AddSegment(lines, origin, leftV, fovColor);
+                    AddSegment(lines, origin, rightV, fovColor);
+                    AddSegment(lines, leftV, rightV, fovColor);
+                }
+            }
+            else
+            {
+                var markerColor = sensor.Disabled
+                    ? new Color(0.45f, 0.48f, 0.54f, 0.45f)
+                    : sensor.Type == SensorType.Gray
+                        ? GrayProbeColor(sensor.RawValue)
+                        : sensor.Triggered
+                            ? new Color(1.00f, 0.76f, 0.14f, 0.95f)
+                            : new Color(0.22f, 0.80f, 0.72f, 0.60f);
+                var radius = sensor.Type == SensorType.Gray ? 0.022f : 0.018f;
+                AddHorizontalDiamond(markers, origin, radius, markerColor);
+            }
+        }
+
+        // 期望速度箭头 (队伍色) + 实际速度箭头 (青绿色), 方便一眼看出打滑/堵转/推挤差速。
+        var cmdStart = ToGodotVec(robot.VelocityOrigin);
+        var cmdEnd = ToGodotVec(robot.CommandVelocityEnd);
+        AddArrow(lines, cmdStart, cmdEnd, teamColor.Lightened(0.18f) with { A = 0.95f });
+
+        var actStart = cmdStart + new Vector3(0, 0.008f, 0);
+        var actEnd = ToGodotVec(robot.ActualVelocityEnd);
+        AddArrow(lines, actStart, actEnd, new Color(0.20f, 0.88f, 0.58f, 0.96f));
+
+        // 显著角速度指令时在车顶画转向弧线，便于辨认原地旋转/纠偏方向。
+        if (Math.Abs(robot.CommandW) > 0.08)
+        {
+            var turnColor = new Color(0.98f, 0.74f, 0.20f, 0.85f);
+            var sweep = (float)Math.Clamp(robot.CommandW * 0.35, -1.6, 1.6);
+            var baseDir = cmdEnd - cmdStart;
+            var baseAngle = baseDir.LengthSquared() > 1e-6f
+                ? Mathf.Atan2(baseDir.Z, baseDir.X)
+                : 0f;
+            const float arcRadius = 0.14f;
+            const int segments = 6;
+            var center = cmdStart + new Vector3(0, 0.014f, 0);
+            var prev = center + new Vector3(Mathf.Cos(baseAngle) * arcRadius, 0, Mathf.Sin(baseAngle) * arcRadius);
+            for (var i = 1; i <= segments; i++)
+            {
+                var ang = baseAngle + sweep * i / segments;
+                var next = center + new Vector3(Mathf.Cos(ang) * arcRadius, 0, Mathf.Sin(ang) * arcRadius);
+                AddSegment(lines, prev, next, turnColor);
+                prev = next;
+            }
+        }
+    }
+
+    private static Color GrayProbeColor(double raw)
+    {
+        if (raw <= 200)
+        {
+            return new Color(0.96f, 0.34f, 0.28f, 0.95f); // 走道/掉台预警红
+        }
+        if (raw <= 380)
+        {
+            return new Color(0.98f, 0.68f, 0.16f, 0.95f); // 台沿黑带琥珀
+        }
+        if (raw >= 820)
+        {
+            return new Color(0.94f, 0.97f, 1.00f, 0.92f); // 台面白区高亮
+        }
+        return new Color(0.24f, 0.78f, 0.98f, 0.90f); // 过渡灰带青蓝
+    }
+
+    private static Vector3 ToGodotVec(Vec3 v) => new((float)v.X, (float)v.Up, (float)v.Z);
+
+    private static void AddSegment(List<(Vector3 Pos, Color Color)> lines, Vector3 a, Vector3 b, Color color)
+    {
+        lines.Add((a, color));
+        lines.Add((b, color));
+    }
+
+    private static void AddArrow(List<(Vector3 Pos, Color Color)> lines, Vector3 start, Vector3 end, Color color)
+    {
+        var delta = end - start;
+        var len = delta.Length();
+        if (len < 0.015f)
+        {
+            return;
+        }
+        AddSegment(lines, start, end, color);
+        var dir = delta / len;
+        var side = new Vector3(-dir.Z, 0, dir.X);
+        var headLen = MathF.Min(0.06f, len * 0.35f);
+        var headWidth = headLen * 0.55f;
+        var wingBase = end - dir * headLen;
+        AddSegment(lines, end, wingBase + side * headWidth, color);
+        AddSegment(lines, end, wingBase - side * headWidth, color);
+    }
+
+    private static void AddCrossTick(List<(Vector3 Pos, Color Color)> lines, Vector3 center, float half, Color color)
+    {
+        AddSegment(lines, center + new Vector3(-half, 0, 0), center + new Vector3(half, 0, 0), color);
+        AddSegment(lines, center + new Vector3(0, 0, -half), center + new Vector3(0, 0, half), color);
+    }
+
+    private static void AddHorizontalDiamond(
+        List<(Vector3 Pos, Color Color)> triangles, Vector3 center, float radius, Color color)
+    {
+        var n = center + new Vector3(0, 0, radius);
+        var s = center + new Vector3(0, 0, -radius);
+        var e = center + new Vector3(radius, 0, 0);
+        var w = center + new Vector3(-radius, 0, 0);
+        triangles.Add((n, color));
+        triangles.Add((e, color));
+        triangles.Add((s, color));
+        triangles.Add((n, color));
+        triangles.Add((s, color));
+        triangles.Add((w, color));
     }
 
     private void ApplyRobot(Node3D? root, RobotVisual robot, MeshInstance3D? ring,

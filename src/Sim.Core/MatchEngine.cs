@@ -723,7 +723,10 @@ public sealed class MatchEngine : IDisposable
                 var vehicle = r.Vehicle;
                 r.V = Js.Clamp(action.V, -vehicle.MaxSpeed, vehicle.MaxSpeed);
                 r.W = Js.Clamp(action.W, -vehicle.MaxTurnRate, vehicle.MaxTurnRate);
-                st.Action = $"外部策略 v={Js.ToFixed(r.V, 2)} w={Js.ToFixed(r.W, 2)}";
+                var note = RobotAction.NormalizeNote(action.Note);
+                st.Action = note is null
+                    ? $"外部策略 v={Js.ToFixed(r.V, 2)} w={Js.ToFixed(r.W, 2)}"
+                    : $"外部策略 · {note} (v={Js.ToFixed(r.V, 2)} w={Js.ToFixed(r.W, 2)})";
             }
             else if (st.Armed && st.State != FsmState.Finished)
             {
@@ -1182,7 +1185,11 @@ public sealed class MatchEngine : IDisposable
         {
             if (act is { IsFinite: true } action)
             {
-                actions[r.IsUs ? RoleNames.Us : RoleNames.Them] = action.ClampTo(r.Vehicle);
+                var clamped = action.ClampTo(r.Vehicle);
+                var normalizedNote = RobotAction.NormalizeNote(clamped.Note);
+                actions[r.IsUs ? RoleNames.Us : RoleNames.Them] = normalizedNote == clamped.Note
+                    ? clamped
+                    : clamped with { Note = normalizedNote };
             }
         }
         List<string>? commands = null;
