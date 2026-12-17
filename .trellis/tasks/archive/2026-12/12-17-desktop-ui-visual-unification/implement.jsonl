@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Godot shell conventions and layer structure"}
+{"file": ".trellis/spec/frontend/settings-ui.md", "reason": "SettingsPanel conventions, MakeOption id contract, AddNoteLabel and scale rules"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Godot UI rendering, camera and input ownership boundaries"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Snapshot consumption and LayoutDraft state boundaries"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "HUD scaling, event feed scroll/drag passthrough, and visual capture QA gates"}
+{"file": ".trellis/spec/sim/real-match-review-contract.md", "reason": "Real match review read-only, pose, chart, and reference contracts"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Centralize shared UI tokens and theme helpers in UiTheme.cs"}
