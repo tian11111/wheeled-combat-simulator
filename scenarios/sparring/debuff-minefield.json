@@ -1,0 +1,36 @@
+{
+  "protocolVersion": "v1",
+  "layoutVersion": "arena-layout-v1",
+  "id": "wushu-ring-2026",
+  "name": "陪练模板 · 减益雷区（3 增益 + 3 减益混合干扰阵）",
+  "seed": 42,
+  "field": {
+    "fieldSize": 3.8,
+    "aisleWidth": 0.7,
+    "fenceHeight": 0.2,
+    "platformHeight": 0.06,
+    "pose": { "x": 0.0, "y": 0.0, "th": 0.0 },
+    "platform": { "minX": 0.7, "minY": 0.7, "maxX": 3.1, "maxY": 3.1 },
+    "blockSize": 0.15,
+    "blockRadius": 0.075,
+    "matchDuration": 120,
+    "tickSeconds": 0.05
+  },
+  "blocks": [
+    { "kind": "buff", "x": 1.25, "y": 1.25 },
+    { "kind": "buff", "x": 2.55, "y": 2.55 },
+    { "kind": "buff", "x": 1.9, "y": 1.9 },
+    { "kind": "debuff", "x": 1.45, "y": 2.35 },
+    { "kind": "debuff", "x": 2.35, "y": 1.45 },
+    { "kind": "debuff", "x": 1.9, "y": 2.55 }
+  ],
+  "vehicles": {
+    "us": {
+      "id": "standard-us"
+    },
+    "them": {
+      "id": "minefield-rusher",
+      "controller": "rusher"
+    }
+  }
+}

@@ -96,6 +96,32 @@ internal readonly record struct WheelContactOptions
     /// </summary>
     public double SolRefTimeconst { get; init; }
 
+    /// <summary>
+    /// 驱动轮-地侧向滑动摩擦系数 μ_lat（各向异性接触帧对齐用）：
+    /// <list type="bullet">
+    /// <item>0（默认）= 按模型默认（v1 禁用保持逐位不变；v2 取工程初值 <see cref="DefaultV2LateralSlide"/>）。</item>
+    /// <item>&gt; 0 = 显式启用各向异性接触对齐并取该侧向摩擦系数（探针/扫描用）。</item>
+    /// <item>&lt; 0 = 显式禁用各向异性对齐（回退各向同性对照组）。</item>
+    /// </list>
+    /// </summary>
+    public double LateralSlide { get; init; }
+
+    /// <summary>
+    /// v2 默认侧向滑动摩擦（2026-12-17 包 2 工程初值，无真机标定锚点，不晋升 fidelity.json）：
+    /// 配合原生 pyramidal 摩擦锥与每子步轮-地接触帧对齐，满 duty 稳态偏航 2.557 rad/s
+    /// （贴近实车锚点 ~2.4 rad/s）、四航向极差 0.000 rad/s、2 s 推块 0.544 m，
+    /// 且 7/7 种子（含 seed42）双默认 FSM 均稳定登台并产出真实 BlockScore。
+    /// </summary>
+    internal const double DefaultV2LateralSlide = 0.60;
+
+    /// <summary>解析为实际生效的侧向滑动摩擦；null 表示禁用各向异性接触对齐。</summary>
+    internal double? ResolvedLateralSlide(bool isV2)
+        => LateralSlide < 0
+            ? null
+            : LateralSlide > 0
+                ? LateralSlide
+                : (isV2 ? DefaultV2LateralSlide : null);
+
     /// <summary>解析为实际生效值: Condim=0(未设置) ⇒ 取每模型标定默认。</summary>
     internal (int Condim, double Slide, double Spin, double Roll) Resolved(bool isV2)
         => Condim == 0

@@ -148,11 +148,15 @@ public sealed class FsmController
     private readonly Func<RobotRuntime, bool>? _onAutoRestart;
     private readonly RobotRuntime _us;
     private readonly RobotRuntime _them;
+    private readonly SparringStyle _usStyle;
+    private readonly SparringStyle _themStyle;
 
     public FsmController(FieldModel field, IPhysicsBackend physics, SimParameters parameters, Func<double> rng,
         RobotRuntime us, RobotRuntime them, List<BlockRuntime> blocks, EventBus events,
         IVisionAdapter vision, Action<RobotRuntime, string> onBothDone,
-        Func<RobotRuntime, bool>? onAutoRestart = null)
+        Func<RobotRuntime, bool>? onAutoRestart = null,
+        SparringStyle? usStyle = null,
+        SparringStyle? themStyle = null)
     {
         _field = field;
         _physics = physics;
@@ -165,7 +169,11 @@ public sealed class FsmController
         _vision = vision;
         _onBothDone = onBothDone;
         _onAutoRestart = onAutoRestart;
+        _usStyle = usStyle ?? SparringStyle.Default;
+        _themStyle = themStyle ?? SparringStyle.Default;
     }
+
+    private SparringStyle StyleFor(RobotRuntime r) => r.IsUs ? _usStyle : _themStyle;
 
     private RobotRuntime Other(RobotRuntime r) => r.IsUs ? _them : _us;
 
@@ -704,11 +712,51 @@ public sealed class FsmController
 
     private TargetInfo? FindTargetFor(RobotRuntime r)
     {
+        var style = StyleFor(r);
         TargetInfo? best = null;
         var list = new (string Key, string Rel)[]
         {
             ("dLF", "左前"), ("dRF", "右前"), ("dLB", "左后"), ("dRB", "右后"), ("f", "正前"),
         };
+        if (style.IsDefault)
+        {
+            foreach (var (k, rel) in list)
+            {
+                if (!r.Probe.TryGetValue(k, out var pr) || pr is null || pr.Obj is null)
+                {
+                    continue;
+                }
+                if (r.Sens.GetValueOrDefault(k) < _params.IrTrigger)
+                {
+                    continue;
+                }
+                double ox, oy;
+                if (pr.Obj is BlockRuntime b)
+                {
+                    ox = b.X; oy = b.Y;
+                }
+                else if (pr.Obj is RobotRuntime rb)
+                {
+                    ox = rb.X; oy = rb.Y;
+                }
+                else
+                {
+                    continue; // 台壁/地面 tag: not an on-stage target
+                }
+                if (!_field.OnPlatform(ox, oy))
+                {
+                    continue; // 只追台上的目标
+                }
+                if (best is null || pr.D < best.D)
+                {
+                    best = new TargetInfo { Obj = pr.Obj, D = pr.D, Rel = rel };
+                }
+            }
+            return best;
+        }
+
+        // 陪练风格目标选择（按风格加权，绝不影响 builtin 默认分支）
+        var bestScore = double.PositiveInfinity;
         foreach (var (k, rel) in list)
         {
             if (!r.Probe.TryGetValue(k, out var pr) || pr is null || pr.Obj is null)
@@ -720,24 +768,47 @@ public sealed class FsmController
                 continue;
             }
             double ox, oy;
+            double weight = 1.0;
             if (pr.Obj is BlockRuntime b)
             {
                 ox = b.X; oy = b.Y;
+                if (style.PreferBuff)
+                {
+                    weight = b.Kind == BlockKind.Buff ? 0.35 : 3.0;
+                }
+                else if (style.PreferOpponent)
+                {
+                    weight = b.Kind == BlockKind.Buff ? 1.8 : 3.5;
+                }
+                else if (style.HoldCenter && _field.DistToNearestEdge(ox, oy) < 0.28)
+                {
+                    weight = 2.2; // 守台风格尽量不追太贴沿的方块
+                }
             }
             else if (pr.Obj is RobotRuntime rb)
             {
                 ox = rb.X; oy = rb.Y;
+                if (style.PreferOpponent)
+                {
+                    weight = 0.25;
+                }
+                else if (style.PreferBuff)
+                {
+                    weight = 2.5;
+                }
             }
             else
             {
-                continue; // 台壁/地面 tag: not an on-stage target
+                continue;
             }
             if (!_field.OnPlatform(ox, oy))
             {
-                continue; // 只追台上的目标
+                continue;
             }
-            if (best is null || pr.D < best.D)
+            var score = pr.D * weight;
+            if (best is null || score < bestScore)
             {
+                bestScore = score;
                 best = new TargetInfo { Obj = pr.Obj, D = pr.D, Rel = rel };
             }
         }
@@ -802,6 +873,7 @@ public sealed class FsmController
             }
             case "scan":
             {
+                var style = StyleFor(r);
                 // 扫描避边: 在台上、车头朝外且前灰度压到黑带 → 倒车回台再扫描。
                 var front = (r.X + Math.Cos(r.Th) * 0.35, r.Y + Math.Sin(r.Th) * 0.35);
                 if (_physics.OnStage(r)
@@ -818,11 +890,64 @@ public sealed class FsmController
                     }
                     break;
                 }
+                if (!style.IsDefault)
+                {
+                    var center = _field.CenterWorld;
+                    if (style.HoldCenter
+                        && _physics.OnStage(r)
+                        && (_field.DistToNearestEdge(r.X, r.Y) < style.EdgeSafeMargin
+                            || Js.Hypot(r.X - center.X, r.Y - center.Y) > 0.65))
+                    {
+                        SetAct(r, "守台回中");
+                        DriveToward(r, center, 0.70, style.ScanW);
+                        sc.T += dt;
+                        if (sc.T > style.ScanPollSeconds)
+                        {
+                            var guardTarget = FindTargetFor(r);
+                            sc.T = 0;
+                            if (guardTarget is not null && guardTarget.D < 0.75)
+                            {
+                                sc.Target = guardTarget;
+                                sc.Phase = "turn";
+                                Log(r, $"[fsm] SEARCH: 守台发现近身目标[{TargetName(guardTarget.Obj)}] ({Js.ToFixed(guardTarget.D, 1)}m)");
+                            }
+                        }
+                        break;
+                    }
+                    if (style.PreferOpponent)
+                    {
+                        var opp = Other(r);
+                        if (_physics.OnStage(opp) && Js.Hypot(opp.X - r.X, opp.Y - r.Y) < 1.35)
+                        {
+                            sc.Target = new TargetInfo { Obj = opp, D = Js.Hypot(opp.X - r.X, opp.Y - r.Y), Rel = "强追" };
+                            sc.Phase = "turn";
+                            sc.T = 0;
+                            Log(r, $"[fsm] SEARCH: 激进锁定对手[{opp.Name}]");
+                            break;
+                        }
+                    }
+                    if (style.PreferBuff)
+                    {
+                        var nearBuff = _blocks
+                            .Where(b => b.Kind == BlockKind.Buff && !b.Out && _field.OnPlatform(b.X, b.Y))
+                            .OrderBy(b => Js.Hypot(b.X - r.X, b.Y - r.Y))
+                            .FirstOrDefault();
+                        if (nearBuff is not null && Js.Hypot(nearBuff.X - r.X, nearBuff.Y - r.Y) < 1.30)
+                        {
+                            sc.Target = new TargetInfo { Obj = nearBuff, D = Js.Hypot(nearBuff.X - r.X, nearBuff.Y - r.Y), Rel = "速清" };
+                            sc.Phase = "turn";
+                            sc.T = 0;
+                            Log(r, $"[fsm] SEARCH: 极速锁定增益块[{nearBuff.Name}]");
+                            break;
+                        }
+                    }
+                }
                 SetAct(r, "旋转扫描");
-                r.W = sc.Dir * 2.0;
+                r.W = sc.Dir * (style.IsDefault ? 2.0 : style.ScanW);
                 r.V = 0;
                 sc.T += dt;
-                if (sc.T > 0.2)
+                var poll = style.IsDefault ? 0.2 : style.ScanPollSeconds;
+                if (sc.T > poll)
                 {
                     var t = FindTargetFor(r);
                     if (t is not null)
@@ -873,12 +998,46 @@ public sealed class FsmController
 
             case "classify":
             {
+                var style = StyleFor(r);
                 SetAct(r, "视觉识别中…");
                 sc.T += dt;
-                if (sc.T > 0.5)
+                var classifyDelay = style.IsDefault ? 0.5 : style.ClassifySeconds;
+                if (sc.T > classifyDelay)
                 {
                     var t = sc.Target!;
                     var detection = ClassifyTargetFor(r, t);
+                    if (!style.IsDefault)
+                    {
+                        var opp = Other(r);
+                        if (style.PreferOpponent && detection.Label == "buff"
+                            && _physics.OnStage(opp)
+                            && Js.Hypot(opp.X - r.X, opp.Y - r.Y) < 0.85)
+                        {
+                            Log(r, "[fsm] 陪练(激进): 对手近身 → 优先 ATTACK");
+                            EnterAttackFor(r);
+                            break;
+                        }
+                        if (style.PreferBuff && detection.Label == "opponent"
+                            && Js.Hypot(opp.X - r.X, opp.Y - r.Y) > 0.55)
+                        {
+                            var buff = _blocks
+                                .Where(b => b.Kind == BlockKind.Buff && !b.Out && _field.OnPlatform(b.X, b.Y))
+                                .OrderBy(b => Js.Hypot(b.X - r.X, b.Y - r.Y))
+                                .FirstOrDefault();
+                            if (buff is not null)
+                            {
+                                r.Fsm.ScoreTarget = buff;
+                                r.Fsm.ScoreLastX = buff.X;
+                                r.Fsm.ScoreLastY = buff.Y;
+                                r.Fsm.ScoreProgressT = 0;
+                                r.Fsm.State = FsmState.ScoreBlock;
+                                r.V = 0;
+                                r.W = 0;
+                                Log(r, "[fsm] 陪练(清块): 避开纠缠 → SCORE_BLOCK");
+                                break;
+                            }
+                        }
+                    }
                     if (detection.Label == "buff")
                     {
                         // 真实回放证据可能把红外目标识别成 buff(模型输出与模拟器
@@ -946,7 +1105,8 @@ public sealed class FsmController
                 }
                 var gx = d.X + pvx / n * 0.7 * sc.Side;
                 var gy = d.Y + pvy / n * 0.7 * sc.Side;
-                DriveToward(r, (gx, gy), 0.9, 2.0);
+                var style = StyleFor(r);
+                DriveToward(r, (gx, gy), style.IsDefault ? 0.9 : style.EvadeSpeed, 2.0);
                 if (Js.Hypot(gx - r.X, gy - r.Y) < 0.25 || sc.T > 4 * TimeScale(r))
                 {
                     Log(r, "[fsm] 绕行完成 → 继续扫描");
@@ -976,6 +1136,7 @@ public sealed class FsmController
 
     private void AttackTick(RobotRuntime r, double dt)
     {
+        var style = StyleFor(r);
         var o = Other(r);
         if (!_physics.OnStage(o))
         {
@@ -984,15 +1145,26 @@ public sealed class FsmController
             return;
         }
         r.Fsm.AttackT += dt;
-        if (r.Fsm.AttackT > AttackTimeoutSeconds)
+        var attackTimeout = style.IsDefault ? AttackTimeoutSeconds : style.AttackTimeoutSeconds;
+        if (r.Fsm.AttackT > attackTimeout)
         {
             Log(r, $"[fsm] ATTACK: 连续进攻 {Js.ToFixed(r.Fsm.AttackT, 1)}s 未分出胜负 → SEARCH(超时兜底)");
             EnterSearchFor(r);
             return;
         }
+        if (!style.IsDefault && style.HoldCenter
+            && _physics.OnStage(r)
+            && _field.DistToNearestEdge(r.X, r.Y) < style.EdgeSafeMargin
+            && _field.DistToNearestEdge(o.X, o.Y) < _field.DistToNearestEdge(r.X, r.Y))
+        {
+            Log(r, "[fsm] ATTACK: 守台避边止追 → SEARCH");
+            EnterSearchFor(r);
+            return;
+        }
         var d = Js.Hypot(o.X - r.X, o.Y - r.Y);
         SetAct(r, d < 0.42 ? "全速推进(推对手, 逼近边缘)" : "全速推进(追击对手)");
-        DriveToward(r, (o.X, o.Y), 1.25, 2.5);
+        DriveToward(r, (o.X, o.Y), style.IsDefault ? 1.25 : style.AttackSpeed,
+            style.IsDefault ? 2.5 : style.AttackTurnW);
     }
 
     private bool ReturnFromMujocoScoreEdge(RobotRuntime r, BlockRuntime target)
@@ -1093,6 +1265,25 @@ public sealed class FsmController
             EnterSearchFor(r);
             return;
         }
+        var style = StyleFor(r);
+        if (!style.IsDefault)
+        {
+            if (style.PreferOpponent && _physics.OnStage(otherR)
+                && Js.Hypot(otherR.X - r.X, otherR.Y - r.Y) < 0.55)
+            {
+                Log(r, "[fsm] SCORE_BLOCK: 激进转火对手 → ATTACK");
+                EnterAttackFor(r);
+                return;
+            }
+            if (style.HoldCenter && _physics.OnStage(r)
+                && _field.DistToNearestEdge(r.X, r.Y) < style.EdgeSafeMargin
+                && _field.DistToNearestEdge(b.X, b.Y) < _field.DistToNearestEdge(r.X, r.Y))
+            {
+                SetAct(r, "SCORE_BLOCK: 守台回中防掉台");
+                DriveToward(r, _field.CenterWorld, 0.55, style.ScoreTurnW);
+                return;
+            }
+        }
         if (ReturnFromMujocoScoreEdge(r, b))
         {
             return;
@@ -1103,18 +1294,20 @@ public sealed class FsmController
             && Math.Abs(Js.Norm(AngleTo(r, (b.X, b.Y)) - r.Th)) > 0.25)
         {
             SetAct(r, "SCORE_BLOCK: 对准增益块");
-            DriveToward(r, (b.X, b.Y), 0, 2.0);
+            DriveToward(r, (b.X, b.Y), 0, style.IsDefault ? 2.0 : style.ScoreTurnW);
             return;
         }
         if (_field.DistToNearestEdge(b.X, b.Y) < 0.45)
         {
             SetAct(r, "推增益块接近边缘, 减速");
-            DriveToward(r, (b.X, b.Y), 0.35, 2.0);
+            DriveToward(r, (b.X, b.Y), style.IsDefault ? 0.35 : style.ScoreEdgeSpeed,
+                style.IsDefault ? 2.0 : style.ScoreTurnW);
         }
         else
         {
             SetAct(r, "推增益块");
-            DriveToward(r, (b.X, b.Y), 0.9, 2.0);
+            DriveToward(r, (b.X, b.Y), style.IsDefault ? 0.9 : style.ScoreSpeed,
+                style.IsDefault ? 2.0 : style.ScoreTurnW);
         }
     }
 

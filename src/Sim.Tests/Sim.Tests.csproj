@@ -60,6 +60,8 @@
     <Compile Include="..\..\godot\src\DesktopPathResolver.cs" Link="godot\DesktopPathResolver.cs" />
     <!-- 包1 3D 传感器/运动调试叠加层与 HUD 原始通道表纯投影逻辑（无 Godot 依赖）。 -->
     <Compile Include="..\..\godot\src\DebugOverlayProjection.cs" Link="godot\DebugOverlayProjection.cs" />
+    <!-- 包2 桌面一键确定性推演进回放（资格门禁 + 确定性运行 + 原子保存）：纯逻辑，无 Godot 依赖。 -->
+    <Compile Include="..\..\godot\src\DesktopFastReplay.cs" Link="godot\DesktopFastReplay.cs" />
   </ItemGroup>
 
   <ItemGroup>

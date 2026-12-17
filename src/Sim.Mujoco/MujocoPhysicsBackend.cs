@@ -9,6 +9,9 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     private readonly PhysicsBackendContext _context;
     private readonly HashSet<int> _usGeoms = [];
     private readonly HashSet<int> _themGeoms = [];
+    private readonly HashSet<int> _usWheelGeoms = [];
+    private readonly HashSet<int> _themWheelGeoms = [];
+    private readonly HashSet<int> _drivableGeoms = [];
     private readonly Dictionary<int, BlockRuntime> _blockGeoms = [];
     private readonly Dictionary<string, double> _driveV = [];
     private readonly Dictionary<int, string> _staticTags = [];
@@ -37,6 +40,8 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     internal const double DefaultInPlaceTurnCompensation = 10.0;
     private readonly double _inPlaceTurnCompensation;
     private readonly MotorDriveOptions _motorOptions;
+    private readonly WheelContactOptions _wheelContact;
+    private readonly bool _isV2;
     // 倾覆判定的阈值: 车体 up 轴与世界 Z 的点积。0.5 = 倾角 60°; 实测正常行驶
     // |roll|<20°、撞坡瞬态 |pitch|<=37°, 而翻覆态点积约 -1, 两侧余量都很大。
     internal const double FlippedUprightThreshold = 0.5;
@@ -58,9 +63,11 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         _context = context;
         _inPlaceTurnCompensation = inPlaceTurnCompensation;
         _motorOptions = motorOptions;
+        _wheelContact = wheelContact;
+        _isV2 = MujocoModel.IsV2(context);
         Validate(context);
         var (xml, assets, hash) = MujocoModel.Generate(context,
-            MujocoModel.IsV2(context) ? MujocoMeshAssets.Load() : Array.Empty<MujocoMeshAsset>(), wheelContact);
+            _isV2 ? MujocoMeshAssets.Load() : Array.Empty<MujocoMeshAsset>(), wheelContact);
         ModelSha256 = hash;
         _ownsModel = true;
         try
@@ -88,11 +95,14 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     internal MujocoPhysicsBackend(PhysicsBackendContext context, IntPtr externalModel,
         string modelSha256,
         double inPlaceTurnCompensation = DefaultInPlaceTurnCompensation,
-        MotorDriveOptions motorOptions = default)
+        MotorDriveOptions motorOptions = default,
+        WheelContactOptions wheelContact = default)
     {
         _context = context;
         _inPlaceTurnCompensation = inPlaceTurnCompensation;
         _motorOptions = motorOptions;
+        _wheelContact = wheelContact;
+        _isV2 = MujocoModel.IsV2(context);
         Validate(context);
         ModelSha256 = modelSha256;
         _ownsModel = false;
@@ -123,9 +133,10 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
             throw new ArgumentException(
                 $"MuJoCo model requires field.tickSeconds={MujocoModel.TickSeconds}.", nameof(context));
         }
-        if (context.Blocks.Count != 3)
+        if (context.Blocks.Count is < 0 or > Scenario.MaxBlocks)
         {
-            throw new ArgumentException("MuJoCo model requires exactly three energy blocks.", nameof(context));
+            throw new ArgumentException(
+                $"MuJoCo model requires between 0 and {Scenario.MaxBlocks} energy blocks.", nameof(context));
         }
     }
 
@@ -142,12 +153,21 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         SetControls(_context.Them, 4, controls);
         MujocoNative.WriteCtrl(_model, _data, controls);
         var robotsTouched = false;
+        var lateralSlide = _wheelContact.ResolvedLateralSlide(_isV2);
+        var (_, longSlide, _, _) = _wheelContact.Resolved(_isV2);
         // 子步数 × 子步长 = 一个裁判 tick(MujocoModel.SubstepsPerTick=25, 0.002 s/步,
         // MujocoTimebaseTests 钉住 25×0.002 == 0.05)。09-29 曾出现 SubstepsPerTick
         // 未随 MjcTimestep 同步、每 tick 只积分 0.02 s 的慢动作回归。
         for (var i = 0; i < MujocoModel.SubstepsPerTick; i++)
         {
-            MujocoNative.Step(_model, _data);
+            if (lateralSlide is double latMu)
+            {
+                StepAnisotropicSubstep(longSlide, latMu);
+            }
+            else
+            {
+                MujocoNative.Step(_model, _data);
+            }
             // 接触时刻 = 该子步结束时的**累计物理时间**(0.002 … 0.05), 与真实推进
             // 量一致; 只比较同一 tick 内 max 接触时刻是否相等(Physics.FinalizeBlockContacts),
             // 因此 10 点(旧 0.005 网格) → 25 点(0.002 网格) 不改变归属语义。
@@ -173,6 +193,37 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         UpdateStall(_context.Us, dt);
         UpdateStall(_context.Them, dt);
         return robotsTouched;
+    }
+
+    private void StepAnisotropicSubstep(double longFriction, double latFriction)
+    {
+        MujocoNative.Step1(_model, _data);
+        var qpos = MujocoNative.ReadQpos(_model, _data);
+        ForwardVector(qpos, 0, out var usFx, out var usFy, out var usFz);
+        ForwardVector(qpos, 11, out var themFx, out var themFy, out var themFz);
+        var aligned = MujocoContacts.AlignAnisotropicWheelContacts(
+            _data, _usWheelGeoms, _themWheelGeoms, _drivableGeoms,
+            usFx, usFy, usFz, themFx, themFy, themFz,
+            longFriction, latFriction);
+        if (aligned > 0)
+        {
+            MujocoNative.MakeConstraint(_model, _data);
+            MujocoNative.Island(_model, _data);
+            MujocoNative.ProjectConstraint(_model, _data);
+            MujocoNative.FwdVelocity(_model, _data);
+        }
+        MujocoNative.Step2(_model, _data);
+    }
+
+    private static void ForwardVector(double[] qpos, int p, out double fx, out double fy, out double fz)
+    {
+        var qw = qpos[p + 3];
+        var qx = qpos[p + 4];
+        var qy = qpos[p + 5];
+        var qz = qpos[p + 6];
+        fx = 1.0 - 2.0 * (qy * qy + qz * qz);
+        fy = 2.0 * (qx * qy + qw * qz);
+        fz = 2.0 * (qx * qz - qw * qy);
     }
 
     private void RecordBlockContact(BlockRuntime block, int geom, double contactTime)
@@ -604,9 +655,12 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     {
         var nq = MujocoNative.ReadQpos(_model, _data).Length;
         var nv = MujocoNative.ReadQvel(_model, _data).Length;
-        if (nq != 43 || nv != 38)
+        var expectedNq = 22 + _context.Blocks.Count * 7;
+        var expectedNv = 20 + _context.Blocks.Count * 6;
+        if (nq != expectedNq || nv != expectedNv)
         {
-            throw new InvalidOperationException($"MuJoCo model layout mismatch: expected nq=43/nv=38, got nq={nq}/nv={nv}.");
+            throw new InvalidOperationException(
+                $"MuJoCo model layout mismatch: expected nq={expectedNq}/nv={expectedNv}, got nq={nq}/nv={nv}.");
         }
         MujocoNative.WriteCtrl(_model, _data, new double[8]);
     }
@@ -614,23 +668,38 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     private void RegisterGeoms()
     {
         // v2 的车体是两个 mesh geom(chassis + rear_shovel), 轮 geom 名两版一致。
-        var bodyGeoms = MujocoModel.IsV2(_context)
+        var bodyGeoms = _isV2
             ? new[] { "robot_chassis_{0}", "robot_shovel_{0}" }
             : ["robot_body_{0}", "robot_shovel_{0}"];
-        foreach (var (role, target) in new[] { (RoleNames.Us, _usGeoms), (RoleNames.Them, _themGeoms) })
+        foreach (var (role, target, wheels) in new[]
+        {
+            (RoleNames.Us, _usGeoms, _usWheelGeoms),
+            (RoleNames.Them, _themGeoms, _themWheelGeoms),
+        })
         {
             foreach (var template in bodyGeoms) target.Add(GeomId(string.Format(template, role)));
             foreach (var axle in new[] { "front", "rear" })
             foreach (var side in new[] { "left", "right" })
-                target.Add(GeomId($"wheel_geom_{role}_{axle}_{side}"));
+            {
+                var id = GeomId($"wheel_geom_{role}_{axle}_{side}");
+                target.Add(id);
+                wheels.Add(id);
+            }
         }
         for (var i = 0; i < _context.Blocks.Count; i++)
             _blockGeoms.Add(GeomId($"block_geom_{i}"), _context.Blocks[i]);
         // 传感器 ray 命中的静态面归类(legacy SensorProbe 的 string tag 口径):
         // 走道地面 vs 台壁/台沿倒角/围栏。
-        _staticTags[GeomId("ground")] = "地面";
-        foreach (var name in new[] { "platform", "chamfer_s", "chamfer_n", "chamfer_w", "chamfer_e",
-                     "fence_s", "fence_n", "fence_w", "fence_e" })
+        var groundId = GeomId("ground");
+        _staticTags[groundId] = "地面";
+        _drivableGeoms.Add(groundId);
+        foreach (var name in new[] { "platform", "chamfer_s", "chamfer_n", "chamfer_w", "chamfer_e" })
+        {
+            var id = GeomId(name);
+            _staticTags[id] = "台壁";
+            _drivableGeoms.Add(id);
+        }
+        foreach (var name in new[] { "fence_s", "fence_n", "fence_w", "fence_e" })
         {
             _staticTags[GeomId(name)] = "台壁";
         }

@@ -47,12 +47,14 @@ Sim.Tests(链接 godot/src/SnapshotView.cs 做无 Godot 回归)
   seed 取 `scenario.Seed`、不写回放/不晋升 fidelity/不触碰 v4 盲集，runner/driver 不得引入
   RNG（桌面实时驱动按墙钟，属不可位对位复现的展演，不是训练/门禁证据）。
 
-## 内置 MBri 控制器（可选档 `vehicles[].controller`，10-01 落地）
+## 场景级内置控制器（`vehicles[].controller`，10-01 + 12-17 包 2 扩展）
 
-- **选择契约（协议加法）**：场景 `vehicles[us|them].controller` 取值 `builtin`（省略默认）
-  或 `mbri`（`src/Sim.Protocol/Profiles.cs:224-245`，null 不序列化、既有 wire 不加宽）；
-  桌面设置页"来源"同档位（内置 FSM / 内置 MBri / 外部命令），仅显式选择 MBri 时把字段
-  写进本场场景（`godot/src/DesktopSettings.cs:318-341`）。外部进程控制器继续走
+- **选择契约（协议加法）**：场景 `vehicles[us|them].controller` 支持 `builtin`（省略默认，
+  `SparringStyle.Default` 走零改写短路路径，逐位不变）、`mbri`（MBri 移植控制器）以及 3 档纯 C# 内置陪练风格
+  `aggressor`（激进推人）/ `rusher`（极速清块）/ `guardian`（稳健守台）
+  （`src/Sim.Protocol/Profiles.cs` `VehicleControllers`、`src/Sim.Core/SparringStyle.cs`；null 不序列化、既有 wire 不加宽）；
+  CLI `match`/`batch`/`replay-record` 支持 `--builtin-us`/`--builtin-them` 快捷覆写（与同角色 `--controller-*` 互斥，冲突退出 2）；
+  桌面设置页“来源”同步提供这 5 档内置选项与外部全赛程/RL 展演。外部进程控制器继续走
   `--controller-us/--controller-them` 与桌面进程桥，不占用该字段，外部动作优先于场景选择。
   省略/显式 builtin 的场景行为逐位不变（`src/Sim.Tests/MbriSelectionTests.cs` 指纹相等 +
   replay-check seed-42 + 官方场景 vs 缺省副本 diff）。
@@ -292,11 +294,11 @@ Sim.Tests(链接 godot/src/SnapshotView.cs 做无 Godot 回归)
 - 实车记录和手动标注的场地参考是独立查看数据，不进入模拟回放/仿真内核；
   CSV/JSON、缺失值、时间顺序和原子保存等约束见 [real-match-review-contract.md](./real-match-review-contract.md)。
 
-## MuJoCo 域标定契约（domain-calib-v1，10-02 落地）
+## MuJoCo 域标定契约（domain-calib-v1，10-02 落地、12-17 包 2 收口）
 
 - 改轮-地接触参数 / 原地转向补偿 / MuJoCo 模型几何执行器 / 任何 MuJoCo 域行为钉值前，
   先读 [mujoco-domain-calibration-contract.md](./mujoco-domain-calibration-contract.md)。
-- 速记：轮-地摩擦默认**每模型** v1=5.0 / v2=6.0、补偿 10.0（工程初值，扫描锚定）；
-  v2 转向上限带 [1.0, 1.35] rad/s 是各向同性接触的天花板（建模缺口，禁用无锚点参数硬凑）；
-  MJCF 字节变 ⇒ v1 哈希钉值重钉 + 旧 MuJoCo 回放/RL checkpoint 失效（政策：直接改现有
-  v1/v2 并重训）；`fidelity.json` 不因标定晋升；legacy 零改动（replay-check 逐位 PASS）。
+- 速记：轮-地摩擦默认**每模型** v1=5.0（逐位不变）/ v2 纵向 6.0 + 侧向 0.60（原生 pyramidal 锥 + 每子步轮-地接触帧对齐，
+  满 duty 稳态偏航 **2.557 rad/s**、四航向极差 0.000 rad/s、2 s 推块 0.544 m，v2 官方场景双默认 FSM 7/7 种子稳定产 `BlockScore`）；
+  `MujocoPhysicsBackend` 已放开支持 `0..Scenario.MaxBlocks`（12 块）；v2 `V2ModelSha256` 纳入各向异性标签（v1 `V1ModelSha256` 逐位不变）；
+  `fidelity.json` 仍不因工程初值标定晋升；legacy 零改动（`replay-check replays/seed-42.json` 逐位 PASS）。

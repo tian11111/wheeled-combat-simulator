@@ -41,6 +41,7 @@ public partial class HudPanel : Control
     private Button? _restartThemButton;
     private Button? _editorButton;
     private Button? _openReplayButton;
+    private Button? _fastReplayButton;
     private Button? _debugOverlayButton;
     private bool _debugOverlayEnabled;
 
@@ -72,6 +73,7 @@ public partial class HudPanel : Control
     private Label? _replayTick;
     private HSlider? _timeline;
     private Button? _playButton;
+    private Button? _saveReplayButton;
 
     // ---------- 布局编辑器顶栏 + 底部上下文工具胶囊 ----------
     private PanelContainer? _editorBar;
@@ -582,7 +584,7 @@ public partial class HudPanel : Control
         _restartThemButton.TooltipText = "真实重启对手机器人回出发区，我方 +3 分 (T，仅实况进行/暂停)";
         refereeRow.AddChild(_restartThemButton);
 
-        // 模式工具行: 布局编辑 / 打开回放 / 调试叠加
+        // 模式工具行: 布局编辑 / 调试叠加
         var modeRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         modeRow.AddThemeConstantOverride("separation", 5);
         vbox.AddChild(modeRow);
@@ -593,17 +595,28 @@ public partial class HudPanel : Control
         _editorButton.TooltipText = "进入场地与能量块布局编辑模式 (E，仅实况发令前)";
         modeRow.AddChild(_editorButton);
 
-        _openReplayButton = MakeActionButton("回放 L", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
-        _openReplayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        _openReplayButton.AddThemeFontSizeOverride("font_size", 11);
-        _openReplayButton.TooltipText = "加载 CLI 录制的回放 JSON 文件 (L)";
-        modeRow.AddChild(_openReplayButton);
-
         _debugOverlayButton = MakeActionButton("调试 F3", UiButtonVariant.Secondary, UiTheme.AccentGreen, new Vector2(0, 28), padX: 6, padY: 4);
         _debugOverlayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _debugOverlayButton.AddThemeFontSizeOverride("font_size", 11);
         _debugOverlayButton.TooltipText = "切换 3D 传感器/速度矢量调试叠加层与通道数值表 (F3，实况与回放通用)";
         modeRow.AddChild(_debugOverlayButton);
+
+        // 回放工具行: 打开回放 / 一键确定性推演进回放
+        var replayRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        replayRow.AddThemeConstantOverride("separation", 5);
+        vbox.AddChild(replayRow);
+
+        _openReplayButton = MakeActionButton("回放 L", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
+        _openReplayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _openReplayButton.AddThemeFontSizeOverride("font_size", 11);
+        _openReplayButton.TooltipText = "加载 CLI 录制的回放 JSON 文件 (L)";
+        replayRow.AddChild(_openReplayButton);
+
+        _fastReplayButton = MakeActionButton("推演回放", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
+        _fastReplayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _fastReplayButton.AddThemeFontSizeOverride("font_size", 11);
+        _fastReplayButton.TooltipText = "后台按当前设置确定性推演完整对局并直接切入时间轴回放（不阻塞 UI，内置档与外部全赛程可用）";
+        replayRow.AddChild(_fastReplayButton);
 
         var sep = new HSeparator { MouseFilter = MouseFilterEnum.Ignore };
         vbox.AddChild(sep);
@@ -763,6 +776,27 @@ public partial class HudPanel : Control
         }
     }
 
+    public void ConfigureFastReplay(Action onRunFastReplay, Action onSaveReplay)
+    {
+        if (_fastReplayButton is not null)
+        {
+            _fastReplayButton.Pressed += onRunFastReplay;
+        }
+        if (_saveReplayButton is not null)
+        {
+            _saveReplayButton.Pressed += onSaveReplay;
+        }
+    }
+
+    public void SetFastReplayBusy(bool busy)
+    {
+        if (_fastReplayButton is not null)
+        {
+            _fastReplayButton.Disabled = busy;
+            _fastReplayButton.Text = busy ? "推演中…" : "推演回放";
+        }
+    }
+
     public void UpdateDebugOverlay(bool enabled, DebugOverlayFrame? frame)
     {
         if (_debugOverlayEnabled != enabled)
@@ -833,6 +867,12 @@ public partial class HudPanel : Control
             FocusMode = FocusModeEnum.None,
         };
         hbox.AddChild(_timeline);
+
+        _saveReplayButton = MakeActionButton("保存", UiButtonVariant.Secondary, UiTheme.AccentGreen, new Vector2(60, 28), padX: 8, padY: 2);
+        _saveReplayButton.AddThemeFontSizeOverride("font_size", 11);
+        _saveReplayButton.TooltipText = "将当前时间轴回放另存为标准 sim-replay-v1 JSON 文件";
+        hbox.AddChild(_saveReplayButton);
+
         _replayBar.Visible = false;
     }
 

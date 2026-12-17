@@ -49,8 +49,13 @@
   外部全赛程 Manual / 我方专属 MuJoCo SCORE_BLOCK RL 展演），双方外部全赛程在 legacy 与 mujoco 场景下对称可用并对称预检；
   协议加性支持外部策略可选 `note` 字段并在 HUD 与回放中可见；新增 `F3` 3D 传感器/速度矢量调试叠加层与可折叠通道数值表（实况与回放通用）；
   桌面外部子进程与视觉路径统一锚定到仓库根（兼容旧版 `../` 写法并提示），并附一键启动自检脚本 `scripts/run-desktop.ps1`。
+- ✅ MuJoCo v2 结构修复、内置陪练池与桌面一键推演回放已交付（2026-12-17）：MuJoCo 后端放开 0–12 块能量块布局支持，
+  v2 启用每子步航向不变的轮-地各向异性接触（满 duty 稳态偏航 ~2.56 rad/s，双默认 FSM 稳定推块得分）；
+  F10 控制器来源新增 3 档纯 C# 内置陪练（`陪练·激进推人` / `陪练·极速清块` / `陪练·稳健守台`）；
+  主界面操作台新增「推演回放」按钮，后台线程确定性跑完当前配置直接切入时间轴回放（按契约拒绝 RL 展演与实时视觉源），
+  回放条新增「保存」按钮可将当前时间轴回放原子另存为 `sim-replay-v1` JSON。
 - ✅ `src/SnapshotView.cs`、`src/MatchSession.cs`、`src/ParityCheck.cs`、`src/LayoutDraft.cs`、
-  `src/DesktopPathResolver.cs`、`src/DebugOverlayProjection.cs` 为无 Godot 依赖的纯 C# 层，经 `Sim.Tests` 编译链接纳入回归。
+  `src/DesktopPathResolver.cs`、`src/DebugOverlayProjection.cs`、`src/DesktopFastReplay.cs` 为无 Godot 依赖的纯 C# 层，经 `Sim.Tests` 编译链接纳入回归。
 
 ## 布局编辑模式（E 键）
 
@@ -126,6 +131,7 @@ godot/
    ├─ RealMatchReviewData.cs  # 纯 C# 实车记录与采样参考点解析/校验/原子保存（可单测）
    ├─ RealMatchReviewPanel.cs # 独立实车复盘右侧抽屉: 位姿投影回放/独立日志/采样曲线/参考点地图
    ├─ DesktopLiveDriver.cs # 外部控制器后台驱动: 有界队列/固定步长/状态回传
+   ├─ DesktopFastReplay.cs # 纯逻辑: 确定性推演进回放的资格门禁、后台运行与原子保存（可单测）
    └─ MatchCamera.cs       # 概览/跟随/俯视 三模式相机 (按场地位姿/尺寸取景)
 ```
 
@@ -171,7 +177,7 @@ godot/
 仿真页展示 `Sim.Core` 当前登记的全部 24 个可覆盖键，按“常用/高级”分组，带单位、范围、默认值
 和实验性标记；“自动”表示省略覆盖并沿用内核默认值。设置不会写入场景、回放或 `fidelity.json`。
 
-控制器页可分别为我方/对手选择“内置 FSM”、“内置 MBri”、“外部全赛程（Manual）”，我方额外可选“外部 RL 展演（SCORE_BLOCK）”（内置 MBri 仅在显式选择时写入本场场景的 `vehicles[].controller`，省略即内置 FSM、行为逐位不变）。通用外部全赛程在 **legacy 与 mujoco 场景下对双方完全对称可用**，例如：
+控制器页可分别为我方/对手选择“内置 FSM”、“内置 MBri”、3 档内置陪练（“陪练·激进推人”/“陪练·极速清块”/“陪练·稳健守台”）以及“外部全赛程（Manual）”，我方额外可选“外部 RL 展演（SCORE_BLOCK）”（非默认内置档仅在显式选择时写入本场场景的 `vehicles[].controller`，省略即内置 FSM、行为逐位不变）。通用外部全赛程在 **legacy 与 mujoco 场景下对双方完全对称可用**，例如：
 
 ```text
 python controllers/example_controller.py

@@ -923,7 +923,8 @@ public partial class SettingsPanel : Control
             "协议：每行输入 observation JSON，输出 {\"v\":...,\"w\":...,\"requestId\":...,\"note\":\"可选调试备注\"}；超时或坏行会安全回退为零动作并显示 fault。",
             11, Secondary);
         AddNoteLabel(infoCard,
-            "四档区分：「外部全赛程（Manual）」在 legacy 与 mujoco 场景下对双方完全对称可用；"
+            "档位说明：内置提供「内置 FSM / 内置 MBri / 3 档陪练（激进推人、极速清块、稳健守台）」；"
+            + "「外部全赛程（Manual）」在 legacy 与 mujoco 场景下对双方完全对称可用；"
             + "「外部 RL 展演（SCORE_BLOCK）」仅我方可用且只在 physics.backend=mujoco 场景启用（legacy 场景回退内置 FSM，展演非门禁、不写回放）。"
             + "应用设置时自动对双方外部进程对称预检；确定性启动/协议失败单边回退，首帧加载超时保留并告警（RL 模型建议超时 ≥ 5000 ms）。"
             + "子进程默认以仓库根为工作目录（与 CLI 写法完全一致，如 python controllers/example_controller.py；旧版 ../ 写法自动兼容并提示）。",
@@ -954,15 +955,21 @@ public partial class SettingsPanel : Control
             ? MakeOption(
                 ("内置 FSM", ControllerModes.BuiltIn),
                 ("内置 MBri", ControllerModes.Mbri),
+                ("陪练·激进推人", ControllerModes.Aggressor),
+                ("陪练·极速清块", ControllerModes.Rusher),
+                ("陪练·稳健守台", ControllerModes.Guardian),
                 ("外部全赛程（Manual）", ControllerModes.External),
                 ("外部 RL 展演（SCORE_BLOCK）", ControllerModes.ExternalExhibition))
             : MakeOption(
                 ("内置 FSM", ControllerModes.BuiltIn),
                 ("内置 MBri", ControllerModes.Mbri),
+                ("陪练·激进推人", ControllerModes.Aggressor),
+                ("陪练·极速清块", ControllerModes.Rusher),
+                ("陪练·稳健守台", ControllerModes.Guardian),
                 ("外部全赛程（Manual）", ControllerModes.External));
         mode.TooltipText = role == RoleNames.Us
-            ? "内置 FSM：常规策略；内置 MBri：MBri 移植；外部全赛程（Manual）：legacy/mujoco 通用；外部 RL 展演：仅 mujoco 场景，预推进到 SCORE_BLOCK 后交接。"
-            : "内置 FSM：常规策略；内置 MBri：MBri 移植；外部全赛程（Manual）：按 JSONL stdio 启动子进程，legacy/mujoco 通用。";
+            ? "内置 FSM / MBri / 3 档内置陪练（激进推人、极速清块、稳健守台）；外部全赛程（Manual）支持 legacy/mujoco；外部 RL 展演仅 mujoco 场景可用。"
+            : "内置 FSM / MBri / 3 档内置陪练（激进推人、极速清块、稳健守台）；外部全赛程（Manual）按 JSONL stdio 启动子进程，legacy/mujoco 通用。";
         row.AddChild(mode);
         AddLabel(row, "超时", 11, Secondary, new Vector2(36, 0));
         var timeout = MakeSpin(1, 5000, 1, "ms");
@@ -1036,9 +1043,13 @@ public partial class SettingsPanel : Control
             var label = role == RoleNames.Us ? _usPreflightResult : _themPreflightResult;
             if (label is not null)
             {
-                label.Text = modeId == ControllerModes.Mbri
-                    ? "内置 MBri 无需预检（场景内控制器，不启动子进程）"
-                    : "内置 FSM 无需预检";
+                label.Text = modeId switch
+                {
+                    ControllerModes.Mbri => "内置 MBri 无需预检（场景内控制器，不启动子进程）",
+                    ControllerModes.Aggressor or ControllerModes.Rusher or ControllerModes.Guardian
+                        => "内置陪练档无需预检（场景内控制器，不启动子进程）",
+                    _ => "内置 FSM 无需预检",
+                };
                 label.AddThemeColorOverride("font_color", Secondary);
             }
             return;

@@ -21,11 +21,11 @@ public class MujocoWheelSolrefTests
     private const string WheelSolrefLiteral = "solref=\"0.02 1\"/>";
     private const string WheelSolrefInjected = "solref=\"0.008 1\"/>";
 
-    /// <summary>今日记录的 v2 默认路径身份(来源 tmp/hashpin 探针, 生产改动前
-    /// HEAD 工作树实测, 改动后复跑逐字节一致; v1 由 MujocoVehicleMeshTests
-    /// V1ModelSha256 钉扎)。v2 此前无身份常量, 本日随 M1 注入点补钉:
-    /// 2026-10-03 轮 solref 注入点落地, 未注入路径 MJCF 逐字节不变, 哈希维持此值。</summary>
-    private const string V2ModelSha256 = "6ce51b19c37045f21f20a15affcb80212d929cb186cd7f143ffdf74d60a83496";
+    /// <summary>v2 默认路径身份历史：
+    /// - 2026-10-03 M1 轮 solref 注入点（各向同性 f6）：<c>6ce51b19c37045f21f20a15affcb80212d929cb186cd7f143ffdf74d60a83496</c>；
+    /// - 2026-12-17 包 2 v2 轮-地各向异性接触帧对齐（<c>DefaultV2LateralSlide=0.60</c>，XML 逐字节不变、
+    ///   模型身份哈希附加 <c>|aniso-lat=0.6</c> 防止与旧各向同性回放静默失配，v1 哈希逐位不变）：本常量。</summary>
+    private const string V2ModelSha256 = "2d69e775141dbe650a9e2eaf98d8778284a70c868a96257c4c19779a2759a5cb";
 
     // ---------- 场景/上下文组装(与 MujocoVehicleMeshTests 同型) ----------
 

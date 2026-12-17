@@ -91,11 +91,11 @@ public static class ControllerWiring
     {
         if (!IsRunnableExternal(profile))
         {
-            // 非 external 档原样保留 (内置 FSM / 内置 MBri): MBri 选择必须活到
-            // 场景装配 (DesktopSettings.ApplyControllerSelection), 不能被默认档吞掉。
+            // 非 external 档原样保留 (内置 FSM / 内置 MBri / 3 档内置陪练): 场景内置非默认选择
+            // 必须活到场景装配 (DesktopSettings.ApplyControllerSelection), 不能被默认档吞掉。
             // 空命令的 external 沿用既有语义: 视为内置 FSM (DesktopSettings.Validate
             // 已要求 external 必填命令)。
-            return profile.IsMbri
+            return profile.IsScenarioBuiltIn
                 ? (profile, false, null)
                 : (new ControllerProfile(), false, null);
         }
@@ -160,12 +160,25 @@ public static class ControllerWiring
     public static bool IsRunnableExternal(ControllerProfile? profile)
         => profile is { IsExternal: true } && !string.IsNullOrWhiteSpace(profile.Command);
 
-    /// <summary>HUD 来源描述：内置 FSM / 内置 MBri / 外部进程 · &lt;进程或脚本名&gt;。</summary>
-    public static string DescribeSource(ControllerProfile? profile)
+    /// <summary>
+    /// HUD 来源描述：外部进程优先；否则取桌面非默认内置档；桌面保持默认 builtin 时回落显示场景自带的
+    /// <c>vehicles[role].controller</c>（避免加载陪练/MBri 场景模板时误显示为「内置 FSM」）。
+    /// </summary>
+    public static string DescribeSource(ControllerProfile? profile, string? scenarioController = null)
     {
         if (!IsRunnableExternal(profile))
         {
-            return profile?.IsMbri == true ? "内置 MBri" : "内置 FSM";
+            var effective = profile?.IsScenarioBuiltIn == true
+                ? profile.Mode
+                : scenarioController;
+            return effective switch
+            {
+                ControllerModes.Mbri => "内置 MBri",
+                ControllerModes.Aggressor => "陪练·激进推人",
+                ControllerModes.Rusher => "陪练·极速清块",
+                ControllerModes.Guardian => "陪练·稳健守台",
+                _ => "内置 FSM",
+            };
         }
         var name = CommandName(profile!.Command);
         return name.Length == 0 ? "外部进程" : $"外部进程 · {name}";

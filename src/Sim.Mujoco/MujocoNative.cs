@@ -98,6 +98,18 @@ internal static unsafe class MujocoNative
     internal static extern void DeleteData(IntPtr data);
     [DllImport(LibraryName, EntryPoint = "mj_step", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void Step(IntPtr model, IntPtr data);
+    [DllImport(LibraryName, EntryPoint = "mj_step1", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void Step1(IntPtr model, IntPtr data);
+    [DllImport(LibraryName, EntryPoint = "mj_step2", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void Step2(IntPtr model, IntPtr data);
+    [DllImport(LibraryName, EntryPoint = "mj_makeConstraint", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void MakeConstraint(IntPtr model, IntPtr data);
+    [DllImport(LibraryName, EntryPoint = "mj_island", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void Island(IntPtr model, IntPtr data);
+    [DllImport(LibraryName, EntryPoint = "mj_projectConstraint", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void ProjectConstraint(IntPtr model, IntPtr data);
+    [DllImport(LibraryName, EntryPoint = "mj_fwdVelocity", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void FwdVelocity(IntPtr model, IntPtr data);
     [DllImport(LibraryName, EntryPoint = "mj_forward", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void Forward(IntPtr model, IntPtr data);
     [DllImport(LibraryName, EntryPoint = "mj_stateSize", CallingConvention = CallingConvention.Cdecl)]

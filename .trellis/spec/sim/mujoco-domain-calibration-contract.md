@@ -14,25 +14,27 @@
 
 | 量 | 值 | 锚点等级 | 位置 |
 |---|---|---|---|
-| 轮-地滑动摩擦 | v1 **5.0** / v2 **6.0**（condim 3 / spin 0.02 / roll 0.002） | **工程初值**（扫描锚定：v1 峰 f5=2.54、v2 峰 f6=1.17 rad/s） | `MotorDriveOptions.WheelContactOptions.Resolved(isV2)` |
+| 轮-地滑动摩擦 | v1 **5.0** / v2 纵向 **6.0** + 侧向 **0.60**（condim 3 / spin 0.02 / roll 0.002；v2 每子步轮-地接触帧对齐，原生 pyramidal 锥） | **工程初值**（v1 沿用 10-02 扫描峰 2.54 rad/s；v2 2026-12-17 包 2 各向异性对齐实测 **2.557 rad/s**、四航向极差 0.000 rad/s、2 s 推块 0.544 m） | `MotorDriveOptions.WheelContactOptions` + `MujocoContacts.AlignAnisotropicWheelContacts` |
 | 原地转向补偿 | **10.0**（原 4.0） | 工程初值（duty 饱和所需） | `MujocoPhysicsBackend.DefaultInPlaceTurnCompensation` |
 | 电机真值 | τ_stall 1.72 / ω_noload 4π / kv 0.136873 | **真车锚点**（2342 datasheet，不得改） | `MujocoModel.Mjc*` |
 | v2 几何/质量 | 轮径 0.0325 / 轮距 0.229 / 整车 3.5 kg 等 | **真车锚点**（mesh 实测，不得改） | `MujocoModel.*V2` |
-| v2 转向上限 | 稳态偏航带 **[1.0, 1.35] rad/s** | 实测天花板（钉在用例里） | `MujocoDomainCalibrationTests` |
+| v2 转向带 | 稳态偏航带 **[2.0, 2.8] rad/s**（各向同性对照 `LateralSlide=-1` 维持 [1.0, 1.35]） | 工程初值贴近真车锚点（~2.4 rad/s） | `MujocoDomainCalibrationTests` / `Pack2MujocoTests` |
 
-- **物理机理**：四轮固定朝向滑移转向是过约束系统（μ→∞ 横向锁死转不动、μ→0 空转），
-  稳态偏航 = 差速驱动力矩 vs 四轮横向刷矩的平衡，质量缩放 ∝1/mass。真车 2.4 rad/s
-  （90°/0.65 s）依赖胎纹各向异性，MuJoCo 各向同性摩擦表达不了 ⇒ **v2 到不了 2.0 是
-  建模缺口不是调参问题**；禁止用无锚点参数（扭矩/摩擦越界值）把 v2 "调"过 2.0 硬凑。
-  出路在接触模型层（各向异性/轮胎模型），属保真度轮。
-- 注入语义：`WheelContactOptions.Condon==0`（default）＝"未设置 ⇒ 取每模型标定默认"；
-  显式注入（Condim≠0）全三元组生效（探针/试验用）。C# `default` 对 struct 是全零，
-  禁止用属性初始值表达默认。
+- **物理机理（2026-12-17 包 2 解决各向同性缺口）**：四轮固定朝向滑移转向在各向同性摩擦下是过约束系统
+  （10-02 实测 v2 上限 1.17 rad/s）。包 2 在 **v2 专属**子步管线中通过 `mj_step1` →
+  `MujocoContacts.AlignAnisotropicWheelContacts`（将轮-可行驶面接触切向帧实时投影到车体滚动轴 `+X`
+  与轮轴侧向并写 `(6.0, 0.60)`）→ `mj_makeConstraint` + `mj_island` + `mj_projectConstraint` +
+  `mj_fwdVelocity` → `mj_step2` 实现 100% 航向不变的各向异性轮地接触；**不动 2342 电机真值与实测几何**，
+  **v1 路径与 `V1ModelSha256` 逐位零改动**。同时 `MujocoPhysicsBackend` 放开至 `0..Scenario.MaxBlocks`（12 块）。
+- 注入语义：`WheelContactOptions.Condim==0`（default）＝"未设置 ⇒ 取每模型标定默认"；
+  `LateralSlide==0`＝"v1 禁用 / v2 取 `DefaultV2LateralSlide=0.60`"，`>0` 显式注入，`<0` 显式回退各向同性对照。
+  C# `default` 对 struct 是全零，禁止用属性初始值表达默认。
 
 ## 3. 模型身份连带（每次 MJCF 字节变化都会触发）
 
-- `ModelSha256 = SHA256(xml ‖ assets)`；v1 变 → `MujocoVehicleMeshTests.V1ModelSha256`
-  重钉（常量注释保留三段变更史）；v2 变 → 无钉值但 replay header 身份变。
+- `ModelSha256 = SHA256(xml ‖ assets ‖ optional "|aniso-lat=<lat>")`；v1 默认无资产且无各向异性标签，
+  `MujocoVehicleMeshTests.V1ModelSha256` 维持逐位不变；v2 启用各向异性标签后身份哈希有意更新
+  （`MujocoWheelSolrefTests.V2ModelSha256 = 2d69e775...59a5cb`），防止旧各向同性 v2 回放静默失配。
 - 既有 MuJoCo 回放被 `CreateForReplay` 身份门禁拒绝、RL checkpoint 观测分布失效
   ——属预期代价，政策（用户 2026-10-02 拍板）：**直接改现有 v1/v2，不新增版本**；
   改模型 ⇒ RL 重训。
@@ -57,11 +59,13 @@
 
 ## 5. 已知残余（勿当 bug 重查）
 
-- 出生踢跳：MuJoCo 出生接触解算给零指令车体小冲量（当前 ~0.45 m 蠕爬；旧摩擦 1.5
-  时代曾 4 rad/s 自旋 + 0.78 m 漂移并使一处测试伪通过）。
-- v2 seed42 双 FSM 无推块得分、掉台 7+3 偏多（观察项，v2 保真度轮输入）。
-- mbri REMOUNT 台角/围栏卡位残例（legacy 2/11、mujoco 4/11 种子回台率 0%，
-  同类残余，归 10-01-mbri-fsm-port 清单）。
+- 出生踢跳澄清（2026-12-17 包 2 实测）：10-02 历史备注的 `~0.45 m` 蠕爬源自 `v1` 在走道角
+  `(3.5, 0.3)` 的旧场景观测；`v2` 真车在官方出发区、台面与 `ResetRobot` 后 5 s 零指令静漂实测仅
+  **`0.001 m`（1 mm）**，已由 `Pack2MujocoTests.V2ZeroCommandSpawn_StaysStationaryWithinFiveCentimetersOver5s` 固化上限（`≤0.05 m`）。
+- v2 双默认 FSM（2026-12-17 包 2 收口 `10-02`）：各向异性摩擦落地后，v2 官方场景 7/7 种子（含 seed 42 的 6:6、2 次 `BlockScore`）
+  均可稳定倒车登台并产出真实 `BlockScore`，无需改动 `Fsm.cs` 默认分支。
+- 6 cm 台沿仍保留 20° 工程倒角（待实车高速爬台录像与遥测后评估直角台阶）；最坏对撞残余压入（~27 mm）与
+  mbri REMOUNT 台角/围栏卡位残例维持已披露状态。
 
 ## 6. 环境陷阱（Windows 专有）
 

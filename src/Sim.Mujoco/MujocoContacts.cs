@@ -15,7 +15,10 @@ internal static unsafe class MujocoContacts
     private const int TimerStatBytes = 16;
     private const int TimerSlots = 15;
     private const int ContactBytes = 584;
+    private const int ContactDistOffset = 0;  // mjContact: dist(0)
     private const int ContactPosOffset = 8;   // mjContact: dist(0) → pos[3](8)
+    private const int ContactFrameOffset = 32; // mjContact: frame[9](32) = n[0..2], t1[3..5], t2[6..8]
+    private const int ContactFrictionOffset = 112; // mjContact: includemargin(104) → friction[5](112)
     private const int ContactGeom0Offset = 540;
     private const int ContactGeom1Offset = 544;
     private const int ContactPointerOrdinal = 98;
@@ -79,6 +82,152 @@ internal static unsafe class MujocoContacts
         public byte FlgRnepost;
         public double Time;
         public fixed double Energy[2];
+    }
+
+    /// <summary>单条 mjContact 完整快照（ABI 自校验与接触诊断用）。</summary>
+    internal readonly record struct ContactSnapshot(
+        int Geom0, int Geom1, double Dist,
+        double Px, double Py, double Pz,
+        double Nx, double Ny, double Nz,
+        double T1x, double T1y, double T1z,
+        double T2x, double T2y, double T2z,
+        double F0, double F1, double F2);
+
+    /// <summary>读取当前 mjData arena 总容量与峰值使用量（验证重复重建约束不泄漏 arena）。</summary>
+    internal static (long Narena, long MaxuseArena) ReadArenaUsage(IntPtr data)
+    {
+        var header = (DataHeader*)data;
+        return (header->Narena, header->MaxuseArena);
+    }
+
+    /// <summary>读取当前所有活动接触的完整几何/帧/摩擦字段。</summary>
+    internal static List<ContactSnapshot> ReadContacts(IntPtr data)
+    {
+        var header = (DataHeader*)data;
+        var ncon = header->Ncon;
+        if (ncon < 0 || ncon > 500)
+        {
+            throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
+        }
+        var result = new List<ContactSnapshot>(ncon);
+        if (ncon == 0) return result;
+        var contacts = ContactArray(data);
+        for (var i = 0; i < ncon; i++)
+        {
+            var c = contacts + i * ContactBytes;
+            var pos = (double*)(c + ContactPosOffset);
+            var frame = (double*)(c + ContactFrameOffset);
+            var friction = (double*)(c + ContactFrictionOffset);
+            result.Add(new ContactSnapshot(
+                *(int*)(c + ContactGeom0Offset), *(int*)(c + ContactGeom1Offset),
+                *(double*)(c + ContactDistOffset),
+                pos[0], pos[1], pos[2],
+                frame[0], frame[1], frame[2],
+                frame[3], frame[4], frame[5],
+                frame[6], frame[7], frame[8],
+                friction[0], friction[1], friction[2]));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 将“车轮 geom × 可行驶场地 geom”接触的切向帧实时对齐到车体滚动方向 (t1) 与轮轴侧向 (t2)，
+    /// 并写入各向异性滑动摩擦 (longFriction, latFriction)，实现航向不变的滑移转向动力学。
+    /// 返回本子步被改写的接触条数。
+    /// </summary>
+    internal static int AlignAnisotropicWheelContacts(
+        IntPtr data,
+        HashSet<int> usWheels,
+        HashSet<int> themWheels,
+        HashSet<int> drivableGeoms,
+        double usFwdX, double usFwdY, double usFwdZ,
+        double themFwdX, double themFwdY, double themFwdZ,
+        double longFriction, double latFriction)
+    {
+        var header = (DataHeader*)data;
+        var ncon = header->Ncon;
+        if (ncon < 0 || ncon > 500)
+        {
+            throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
+        }
+        if (ncon == 0) return 0;
+        var contacts = ContactArray(data);
+        var modified = 0;
+        for (var i = 0; i < ncon; i++)
+        {
+            var c = contacts + i * ContactBytes;
+            var g0 = *(int*)(c + ContactGeom0Offset);
+            var g1 = *(int*)(c + ContactGeom1Offset);
+
+            double fx, fy, fz;
+            if ((usWheels.Contains(g0) && drivableGeoms.Contains(g1))
+                || (usWheels.Contains(g1) && drivableGeoms.Contains(g0)))
+            {
+                fx = usFwdX; fy = usFwdY; fz = usFwdZ;
+            }
+            else if ((themWheels.Contains(g0) && drivableGeoms.Contains(g1))
+                || (themWheels.Contains(g1) && drivableGeoms.Contains(g0)))
+            {
+                fx = themFwdX; fy = themFwdY; fz = themFwdZ;
+            }
+            else
+            {
+                continue;
+            }
+
+            var frame = (double*)(c + ContactFrameOffset);
+            var nx = frame[0];
+            var ny = frame[1];
+            var nz = frame[2];
+            var dot = fx * nx + fy * ny + fz * nz;
+            var t1x = fx - dot * nx;
+            var t1y = fy - dot * ny;
+            var t1z = fz - dot * nz;
+            var t1Len = Math.Sqrt(t1x * t1x + t1y * t1y + t1z * t1z);
+            if (t1Len < 1e-6)
+            {
+                continue; // 极端竖直朝向退化，保持原接触帧避免 NaN
+            }
+            t1x /= t1Len;
+            t1y /= t1Len;
+            t1z /= t1Len;
+
+            var t2x = ny * t1z - nz * t1y;
+            var t2y = nz * t1x - nx * t1z;
+            var t2z = nx * t1y - ny * t1x;
+            var t2Len = Math.Sqrt(t2x * t2x + t2y * t2y + t2z * t2z);
+            if (t2Len < 1e-6)
+            {
+                continue;
+            }
+            t2x /= t2Len;
+            t2y /= t2Len;
+            t2z /= t2Len;
+
+            frame[3] = t1x;
+            frame[4] = t1y;
+            frame[5] = t1z;
+            frame[6] = t2x;
+            frame[7] = t2y;
+            frame[8] = t2z;
+
+            var friction = (double*)(c + ContactFrictionOffset);
+            friction[0] = longFriction;
+            friction[1] = latFriction;
+            modified++;
+        }
+        return modified;
+    }
+
+    private static byte* ContactArray(IntPtr data)
+    {
+        var contactAddress = (byte*)data + sizeof(DataHeader) + (ContactPointerOrdinal - 1) * IntPtr.Size;
+        var contacts = *(byte**)contactAddress;
+        if (contacts == null)
+        {
+            throw new InvalidOperationException("MuJoCo reported contacts but its contact array is null.");
+        }
+        return contacts;
     }
 
     /// <summary>带接触点世界坐标的访问(标定轮诊断用): (geom0, geom1, posX, posY, posZ)。</summary>

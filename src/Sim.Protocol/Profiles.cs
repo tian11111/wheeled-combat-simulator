@@ -218,14 +218,31 @@ public sealed class SensorProfileJsonConverter : JsonConverter<SensorProfile>
 /// <summary>
 /// 场景级内置控制器选择 (协议加法, vehicles[].controller 字段共用的取值域):
 /// 省略/null = <c>builtin</c> 既有内置 FSM 路径逐位不变; <c>mbri</c> = MBri 移植
-/// 控制器。外部进程控制器不经场景字段 (CLI --controller-*/桌面进程桥携带命令与
-/// 超时), 因此这里不出现 external。
+/// 控制器; <c>aggressor</c>/<c>rusher</c>/<c>guardian</c> = 3 档纯 C# 内置陪练风格。
+/// 外部进程控制器不经场景字段 (CLI --controller-*/桌面进程桥携带命令与超时),
+/// 因此这里不出现 external。
 /// </summary>
 public static class VehicleControllers
 {
     public const string BuiltIn = "builtin";
 
     public const string Mbri = "mbri";
+
+    /// <summary>陪练·激进推人：登台后优先追击并强推对手。</summary>
+    public const string Aggressor = "aggressor";
+
+    /// <summary>陪练·极速清块：以最快节奏锁定并高速清空增益块，避开无效缠斗。</summary>
+    public const string Rusher = "rusher";
+
+    /// <summary>陪练·稳健守台：高安全台沿留白、占据台心反击并防自掉台。</summary>
+    public const string Guardian = "guardian";
+
+    /// <summary>所有合法的场景级内置控制器取值（固定顺序）。</summary>
+    public static readonly string[] All = [BuiltIn, Mbri, Aggressor, Rusher, Guardian];
+
+    /// <summary>判断是否为合法的场景级内置控制器标识（区分大小写）。</summary>
+    public static bool IsKnown(string? controller)
+        => controller is BuiltIn or Mbri or Aggressor or Rusher or Guardian;
 }
 
 /// <summary>
@@ -317,12 +334,12 @@ public sealed record VehicleProfile
             yield return "vehicle profile id must not be empty.";
         }
 
-        if (Controller is not null
-            && !string.Equals(Controller, VehicleControllers.BuiltIn, StringComparison.Ordinal)
-            && !string.Equals(Controller, VehicleControllers.Mbri, StringComparison.Ordinal))
+        if (Controller is not null && !VehicleControllers.IsKnown(Controller))
         {
             yield return $"vehicle profile '{Id}': controller must be "
-                + $"'{VehicleControllers.BuiltIn}' or '{VehicleControllers.Mbri}', got '{Controller}'.";
+                + $"'{VehicleControllers.BuiltIn}', '{VehicleControllers.Mbri}', "
+                + $"'{VehicleControllers.Aggressor}', '{VehicleControllers.Rusher}' or '{VehicleControllers.Guardian}', "
+                + $"got '{Controller}'.";
         }
 
         string[] PositiveNames =

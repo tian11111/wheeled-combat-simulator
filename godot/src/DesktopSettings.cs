@@ -16,11 +16,24 @@ public static class ControllerModes
     /// <summary>MBri 移植内置控制器 (场景 vehicles[].controller = "mbri")。</summary>
     public const string Mbri = VehicleControllers.Mbri;
 
+    /// <summary>内置陪练·激进推人 (场景 vehicles[].controller = "aggressor")。</summary>
+    public const string Aggressor = VehicleControllers.Aggressor;
+
+    /// <summary>内置陪练·极速清块 (场景 vehicles[].controller = "rusher")。</summary>
+    public const string Rusher = VehicleControllers.Rusher;
+
+    /// <summary>内置陪练·稳健守台 (场景 vehicles[].controller = "guardian")。</summary>
+    public const string Guardian = VehicleControllers.Guardian;
+
     /// <summary>通用外部全赛程控制器 (Manual 模式, legacy/mujoco 及我方/对手对称可用)。</summary>
     public const string External = "external";
 
     /// <summary>我方专属 MuJoCo SCORE_BLOCK RL 展演交接模式 (预推进到 SCORE_BLOCK 后注入 11 维观测)。</summary>
     public const string ExternalExhibition = "external_exhibition";
+
+    /// <summary>属于场景内置非默认控制器档位（写入 vehicles[].controller，不启动子进程）。</summary>
+    public static bool IsScenarioBuiltIn(string? mode)
+        => mode is Mbri or Aggressor or Rusher or Guardian;
 }
 
 public static class DisplayModes
@@ -69,6 +82,9 @@ public sealed record ControllerProfile
 
     /// <summary>MBri 移植内置控制器档 (不需要命令/超时, 不启动子进程)。</summary>
     public bool IsMbri => string.Equals(Mode, ControllerModes.Mbri, StringComparison.Ordinal);
+
+    /// <summary>非默认场景内置控制器档（mbri / aggressor / rusher / guardian，不需要命令/超时）。</summary>
+    public bool IsScenarioBuiltIn => ControllerModes.IsScenarioBuiltIn(Mode);
 }
 
 /// <summary>
@@ -397,9 +413,10 @@ public sealed record DesktopSettings
                 continue;
             }
             if (profile.Mode is not (ControllerModes.BuiltIn or ControllerModes.Mbri
+                or ControllerModes.Aggressor or ControllerModes.Rusher or ControllerModes.Guardian
                 or ControllerModes.External or ControllerModes.ExternalExhibition))
             {
-                yield return $"settings: {name}.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'.";
+                yield return $"settings: {name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'.";
             }
             if (name == "themController" && profile.IsExhibition)
             {
@@ -441,16 +458,16 @@ public sealed record DesktopSettings
 
     /// <summary>
     /// 把桌面控制器档位写进场景 <c>vehicles[].controller</c> (协议加性字段):
-    /// 仅显式选择"内置 MBri"的角色写入 "mbri"; builtin/external 保持场景原值
-    /// (external 由 driver 进程桥在运行时覆盖, 不占场景字段)。无 MBri 选择时
-    /// 原样返回同一场景 —— 既有场景序列化/回放身份逐位不变。
+    /// 仅显式选择场景内置非默认档（mbri / aggressor / rusher / guardian）的角色写入对应值;
+    /// builtin/external 保持场景原值 (external 由 driver 进程桥在运行时覆盖, 不占场景字段)。
+    /// 无此类选择时原样返回同一场景 —— 既有场景序列化/回放身份逐位不变。
     /// </summary>
     public Scenario ApplyControllerSelection(Scenario scenario)
     {
         ArgumentNullException.ThrowIfNull(scenario);
-        var usMbri = (UsController ?? new ControllerProfile()).IsMbri;
-        var themMbri = (ThemController ?? new ControllerProfile()).IsMbri;
-        if (!usMbri && !themMbri)
+        var usProfile = UsController ?? new ControllerProfile();
+        var themProfile = ThemController ?? new ControllerProfile();
+        if (!usProfile.IsScenarioBuiltIn && !themProfile.IsScenarioBuiltIn)
         {
             return scenario;
         }
@@ -459,13 +476,15 @@ public sealed record DesktopSettings
             return scenario;
         }
         var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
-        foreach (var (role, mbri) in new[] { (RoleNames.Us, usMbri), (RoleNames.Them, themMbri) })
+        foreach (var (role, controllerProfile) in new[] { (RoleNames.Us, usProfile), (RoleNames.Them, themProfile) })
         {
-            if (!mbri || !vehicles.TryGetValue(role, out var profile) || profile is null)
+            if (!controllerProfile.IsScenarioBuiltIn
+                || !vehicles.TryGetValue(role, out var vehicle)
+                || vehicle is null)
             {
                 continue;
             }
-            vehicles[role] = profile with { Controller = VehicleControllers.Mbri };
+            vehicles[role] = vehicle with { Controller = controllerProfile.Mode };
         }
         return scenario with { Vehicles = vehicles };
     }

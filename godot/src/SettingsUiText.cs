@@ -206,10 +206,11 @@ public static class SettingsValidationMessages
             {
                 return $"缺少控制器设置（{name}）。";
             }
-            if (body == $"{name}.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'."
+            if (body == $"{name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'."
+                || body == $"{name}.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'."
                 || body == $"{name}.mode must be 'builtin', 'mbri' or 'external'.")
             {
-                return $"{role}控制器来源不受支持：只能为 builtin / mbri / external / external_exhibition。";
+                return $"{role}控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition。";
             }
             if (body == $"{name}.command is required for an external controller.")
             {

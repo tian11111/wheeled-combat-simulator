@@ -11,6 +11,8 @@
 | `--duration <s>` | 120 | 覆盖比赛时长；有限正数，上限 500s（10000 ticks），超限/非法值报错而非截断或回退 |
 | `--controller-us <cmd>` | 内置 FSM | 我方外部策略进程命令 |
 | `--controller-them <cmd>` | 内置 FSM | 对手外部策略进程命令 |
+| `--builtin-us <id>` | 跟随场景 | 覆盖我方场景内置策略（`builtin\|mbri\|aggressor\|rusher\|guardian`），与 `--controller-us` 互斥 |
+| `--builtin-them <id>` | 跟随场景 | 覆盖对手场景内置策略（`builtin\|mbri\|aggressor\|rusher\|guardian`），与 `--controller-them` 互斥 |
 | `--timeout-ms <ms>` | 100 | 策略单帧响应截止时间 |
 | `--events` | 关 | 逐条打印事件日志（`batch` 不支持，其 stdout 固定为 JSONL） |
 | `--out <path>` | — | `replay-record` 输出文件；`batch` 的结果文件（原子替换） |
@@ -33,10 +35,9 @@
 `unsupported backend`（batch 零 JSONL、exit 2）。新模式回放头部携带
 `mujoco/<原生版本>/<模型内容哈希>` 身份，`replay-check` 在版本/模型不匹配时
 明确拒绝；`batch` 结果行加性携带 `physicsBackend`/`physicsModelSha256`。
-内置 FSM 从官方出生位姿可在新模式完成倒车登台并进入 SEARCH（2026-09-25 模型层
-修复：轮驱动力矩、底盘离地、台沿倒角、驱动斜坡；见 `.trellis` 任务
-`09-25-mujoco-fsm-reverse-mount/report.md`）。已知后续边界：登台后的
-SEARCH 索敌在新模式下尚不收敛（发现目标→丢失循环，未进入推块），与登台机动无关。
+内置 FSM 从官方出生位姿可在 MuJoCo v1/v2 模式完成倒车登台、进入 SEARCH 并推出增益块得分
+（v2 自 2026-12-17 包 2 起启用每子步轮-地各向异性接触帧对齐，满 duty 转向率 ~2.56 rad/s 且四航向不变，
+同时支持 `0..12` 块可配置能量块布局；台沿仍保留 20° 工程倒角，`fidelity.json` 保持未晋升）。
 
 部署：`dotnet publish src/Sim.Cli -c Release -r win-x64 --self-contained true`
 会把锁定的 `mujoco.dll` 与许可放在产物 `runtimes/win-x64/native/`（运行时按
@@ -66,10 +67,14 @@ dotnet run --project src/Sim.Cli -- match --seed 42 \
 `OnPlatform` true→false，与裁判 `Drop` 判定同源；双方同帧掉台时裁判归并为中性事件而
 `--stats` 仍按物理迁移对两侧各计 1）。仅 `match` 接受该旗标。
 
-### 场景 `vehicles[].controller` — 内置控制器选择（协议加法）
+### 场景 `vehicles[].controller` — 内置控制器与陪练风格选择（协议加法）
 
-- 省略 / `"builtin"` = 既有内置 FSM（默认，行为逐位不变）；`"mbri"` = MBri 移植控制器
-  （`.trellis/tasks/10-01-mbri-fsm-port`）。桌面设置页同一档位会把该字段写进本场场景。
+- 省略 / `"builtin"` = 既有内置 FSM（默认，行为逐位不变）；`"mbri"` = MBri 移植控制器；
+  `"aggressor"`（激进推人）/ `"rusher"`（极速清块）/ `"guardian"`（稳健守台）= 3 档纯 C# 内置陪练风格。
+  CLI `match`/`batch`/`replay-record` 可用 `--builtin-us` / `--builtin-them` 快捷覆盖（与同角色 `--controller-*`
+  混用时报错退出 2）；桌面设置页同一档位会把非默认内置选择写入本场场景。
+- 配套非对称陪练场景模板位于 `scenarios/sparring/`（`heavy-rammer-them.json`、`agile-rusher-them.json`、
+  `debuff-minefield.json`、`rotated-guardian-them.json`）。
 - 外部进程控制器仍走 `--controller-us/--controller-them` 与桌面进程桥，不占用该字段；
   显式外部动作对相应角色优先于场景选择。
 
@@ -137,6 +142,10 @@ dotnet run --project src/Sim.Cli -- batch --seeds 1,2,3,4 --parallelism 4 \
 | `--seed N` / `--seeds a,b,c` | `42` | 输入种子列表（1..4096 个；**允许重复**，按 `inputIndex` 区分） |
 | `--parallelism <k>` | `min(CPU 核数, 8)` | 同时运行的场次数，整数 `1..32` |
 | `--out <path>` | — | 结果文件；父目录按需创建，**同目录临时文件 + 原子替换**，缺省写 stdout |
+| `--record-on <triggers>` | 关 | 条件自动录回放（逗号组合：`loss,fault,drop,all`；必须配套 `--replay-dir`） |
+| `--replay-dir <dir>` | — | 自动落盘 `sim-replay-v1` 的目录；触发时原子写入 `seed-<S>-idx-<I>-<reason>.json`，并在该行结果附加加性字段 `replayPath`（未启用时不输出） |
+
+需要一键对比“我方策略 vs 全部内置陪练池 × 红蓝换边 × 多 seed”并汇总 Markdown/JSON 报告时，可直接使用仓库配套脚本 `tools/gauntlet/run_gauntlet.py`（见 `tools/gauntlet/README.md`）。
 
 预检在**任何 worker/controller 启动之前**完成（seeds、scenario 读取 + `Validate()`、
 duration/timeout/parallelism 数值、`--out` 可写性）；任何非法输入返回 `2`、只写
