@@ -138,6 +138,21 @@ public partial class Main : Node
             onOpen: () => _editor.RequestOpen(),
             onSave: () => _editor.RequestSave(),
             onClose: () => _editor.Close());
+        _hud.ConfigureEditorContext(
+            onAddBlock: () => _editor.RequestAddBlock(),
+            onToggleBlockKind: () => _editor.RequestToggleBlockKind(),
+            onRemoveBlock: () => _editor.RequestRemoveBlock(),
+            onToggleSnap: () => _editor.RequestToggleSnap(),
+            onRotateCcw: () => _editor.RequestRotateCcw(),
+            onRotateCw: () => _editor.RequestRotateCw());
+        _hud.ConfigureMatchActions(
+            onPrimaryToggle: TriggerPrimaryMatchAction,
+            onReset: TriggerResetMatch,
+            onRestartUs: () => TryRestartRobot(RoleNames.Us),
+            onRestartThem: () => TryRestartRobot(RoleNames.Them),
+            onCycleCamera: () => _camera.CycleMode(),
+            onToggleEditor: TryToggleEditor,
+            onOpenReplay: () => _fileDialog.Popup());
 
         _settingsPanel = new SettingsPanel { Name = "SettingsPanel" };
         // The modal must be a direct CanvasLayer child. HudPanel is a layout
@@ -157,12 +172,16 @@ public partial class Main : Node
         _realReview = new RealMatchReviewPanel { Name = "RealMatchReviewPanel" };
         GetNode<CanvasLayer>("Hud").AddChild(_realReview);
         _realReview.SetUiScale(_settings.UiScale);
+        _hud.ConfigureReviewBanner(
+            onCycleCamera: () => _camera.CycleMode(),
+            onCloseReview: () => _realReview.RequestClose());
         _realReview.Closed += () =>
         {
             if (_reviewSuspendedDriver is { } driver && !driver.RequestReviewResume() && driver.IsRunning)
                 _hud.ShowNotice("无法恢复实况驱动，请重启比赛");
             _reviewSuspendedDriver = null;
             _hud.ProcessMode = ProcessModeEnum.Inherit;
+            _hud.SetRealReviewMode(false);
             foreach (var role in new[] { "us", "them" })
             {
                 var root = _visualizer.RobotRoot(role)!;
@@ -216,6 +235,34 @@ public partial class Main : Node
         {
             ArmLive();
             GD.Print("[shell] --auto-arm: 已发令进入 RUNNING");
+        }
+        else if (string.IsNullOrEmpty(autoReplay) && Array.IndexOf(userArgs, "--auto-editor") >= 0)
+        {
+            TryToggleEditor();
+            GD.Print("[shell] --auto-editor: 已进入布局编辑模式");
+        }
+        else
+        {
+            var reviewIdx = Array.IndexOf(userArgs, "--auto-review");
+            if (reviewIdx >= 0)
+            {
+                OpenRealReview();
+                if (reviewIdx + 1 < userArgs.Length && !userArgs[reviewIdx + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    _realReview.LoadRecordingForQa(ResolveUserPath(userArgs[reviewIdx + 1]));
+                    var stepIdx = Array.IndexOf(userArgs, "--auto-review-step");
+                    if (stepIdx >= 0 && stepIdx + 1 < userArgs.Length && int.TryParse(userArgs[stepIdx + 1], out var step))
+                    {
+                        _realReview.JumpToEventForQa(step);
+                    }
+                }
+                var reviewTabIdx = Array.IndexOf(userArgs, "--auto-review-tab");
+                if (reviewTabIdx >= 0 && reviewTabIdx + 1 < userArgs.Length && int.TryParse(userArgs[reviewTabIdx + 1], out var reviewTab))
+                {
+                    _realReview.SelectSubTab(reviewTab);
+                }
+                GD.Print("[shell] --auto-review: 已打开实车复盘模式");
+            }
         }
 
         var captureIndex = Array.IndexOf(userArgs, "--capture");
@@ -2008,17 +2055,7 @@ public partial class Main : Node
 
     private static void SetupDefaultFont()
     {
-        try
-        {
-            ThemeDB.FallbackFont = new SystemFont
-            {
-                FontNames = new string[] { "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI" },
-            };
-        }
-        catch (Exception e)
-        {
-            GD.Print($"[hud] 默认字体设置失败(回退内置): {e.Message}");
-        }
+        UiTheme.InitializeFonts();
     }
 
     private void BuildFileDialog()
@@ -2037,8 +2074,9 @@ public partial class Main : Node
     private void OpenRealReview()
     {
         _reviewCameraState = _camera.SaveView();
-        _hud.ProcessMode = ProcessModeEnum.Disabled;
+        _hud.ProcessMode = ProcessModeEnum.Inherit;
         _realReview.Open(_session.Scenario, _visualizer);
+        _hud.SetRealReviewMode(true, _realReview.DrawerWidth);
     }
 
     public override void _Process(double delta)
@@ -2274,6 +2312,7 @@ public partial class Main : Node
         _visualizer.ShowFrame(frame);
         if (_realReview.IsOpen)
         {
+            _hud.SetRealReviewMode(true, _realReview.DrawerWidth);
             _realReview.PresentPoses();
             if (_realReview.RecordedFocus is { } focus) _camera.SetFocus(focus);
             return;
@@ -2293,7 +2332,7 @@ public partial class Main : Node
                 _ => _camera.TopYaw,
             });
         _hud.UpdateEditor(_editor.Active, _editor.SelectedLabel, _editor.InspectorLine,
-            _editor.StatusLine, _editor.CanApplyNow);
+            _editor.StatusLine, _editor.CanApplyNow, _editor.HasSelectedBlock, _editor.SnapEnabled);
         _hud.UpdateControllerStatus(_liveDriver?.Status);
     }
 
@@ -2427,9 +2466,63 @@ public partial class Main : Node
         ApplyScenarioToShell(_session.Engine.Scenario);
     }
 
+    private void TriggerPrimaryMatchAction()
+    {
+        if (_settingsPanel.IsOpen || _realReview.IsOpen || _editor.Active || _session.Mode != SessionMode.Live)
+        {
+            return;
+        }
+        if (LivePhase is MatchControlPhase.Prep or MatchControlPhase.Ready)
+        {
+            ArmLive();
+            return;
+        }
+        if (LivePhase is MatchControlPhase.Running or MatchControlPhase.Paused)
+        {
+            TogglePauseLive();
+        }
+    }
+
+    private void TogglePauseLive()
+    {
+        if (_liveDriver is not null)
+        {
+            if (LivePaused)
+            {
+                _liveDriver.RequestResume();
+            }
+            else
+            {
+                _liveDriver.RequestPause();
+            }
+        }
+        else
+        {
+            var engine = _session.Engine;
+            if (engine.Paused)
+            {
+                engine.Resume();
+            }
+            else
+            {
+                engine.Pause("桌面端手动暂停");
+            }
+        }
+    }
+
+    private void TriggerResetMatch()
+    {
+        if (_settingsPanel.IsOpen || _realReview.IsOpen || _editor.Active)
+        {
+            return;
+        }
+        ResetLiveSession(_session.Mode == SessionMode.Replay
+            ? "[shell] 已重置回实况模式，应用当前设置"
+            : "[shell] 已重置为同 seed 新比赛，应用当前设置");
+    }
+
     private void HandleLiveCommands()
     {
-        var engine = _session.Engine;
         if (Input.IsActionJustPressed("ui_accept"))
         {
             if (LivePhase is MatchControlPhase.Prep or MatchControlPhase.Ready)
@@ -2439,28 +2532,7 @@ public partial class Main : Node
         }
         if (Input.IsActionJustPressed("pause_toggle"))
         {
-            if (_liveDriver is not null)
-            {
-                if (LivePaused)
-                {
-                    _liveDriver.RequestResume();
-                }
-                else
-                {
-                    _liveDriver.RequestPause();
-                }
-            }
-            else
-            {
-                if (engine.Paused)
-                {
-                    engine.Resume();
-                }
-                else
-                {
-                    engine.Pause("桌面端手动暂停");
-                }
-            }
+            TogglePauseLive();
         }
         if (Input.IsActionJustPressed("restart_us"))
         {
