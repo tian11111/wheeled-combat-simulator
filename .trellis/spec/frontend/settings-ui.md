@@ -7,6 +7,14 @@ Conventions for `godot/src/SettingsPanel.cs` and the settings domain
 bug or wasted cycle proved it. Evidence screenshots live in
 `godot/docs/qa-10-06/`.
 
+## Convention: Shared theme tokens and left grouped navigation (`UiTheme.cs`)
+
+**What**: All visual tokens (3-tier slate-navy surfaces, borders, semantic colors, radii, system font weights/monospace numerals, button variants, and Godot `Theme` overrides for scrollbars/sliders/inputs/PopupMenu) live in `godot/src/UiTheme.cs`. `SettingsPanel`, `HudPanel`, and `RealMatchReviewPanel` must consume `UiTheme` instead of duplicating private color tables or `StyleBoxFlat` helpers.
+
+In `SettingsPanel`, the 7 pages stay registered in their original 0–6 `TabContainer` order (`display`, `simulation`, `controller`, `vehicle`, `vision`, `blocks`, `match`) with `TabsVisible = false`. Wide viewports (`dialogWidth >= 680`) display the left grouped navigation rail (`NavItem` buttons); narrower viewports automatically switch to a scrollable top `ToggleChip` strip. `SelectTab(string/int)` must keep syncing both `_tabs.CurrentTab` and navigation button highlights so `--settings-tab` stable keys, Chinese titles, and indices remain 100% compatible.
+
+**Why**: Eliminates style drift across desktop surfaces while giving the 7 settings domains clear desktop grouping and keeping all 7 nav items visible without sidebar scrolling at `1280×720 @ 1.4×`.
+
 ## Convention: Note labels must not combine autowrap with ClipText
 
 **What**: Explanation/warning lines are built with `AddNoteLabel` (autowrap

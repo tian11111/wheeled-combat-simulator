@@ -1,5 +1,6 @@
-// HUD 面板: 深色赛事控制台。所有比赛/编辑/回放状态仍来自 Main 传入的现有投影，
-// 本文件只负责控件层级、主题和动态文本，不计算规则、不改变快捷键或回调顺序。
+// HUD 面板: 深色精密赛控台 (Tactical Telemetry Glass)。
+// 所有比赛/编辑/回放状态均来自 Main 传入的权威快照投影；本文件仅负责控件层级、
+// 统一视觉主题、动态文本与按钮事件转发，不计算任何比赛规则或物理逻辑。
 
 using Godot;
 using Sim.Core;
@@ -9,65 +10,131 @@ namespace Sim.GodotShell;
 
 public partial class HudPanel : Control
 {
-    private static readonly Color CardColor = new(0.045f, 0.075f, 0.13f, 0.74f);
-    private static readonly Color CardColorRaised = new(0.08f, 0.12f, 0.19f, 0.82f);
-    private static readonly Color CardBorder = new(0.26f, 0.42f, 0.62f, 0.86f);
-    private static readonly Color TextPrimary = new(0.91f, 0.94f, 0.98f);
-    private static readonly Color TextSecondary = new(0.57f, 0.64f, 0.74f);
-    private static readonly Color AccentYellow = new(0.98f, 0.72f, 0.22f);
-    private static readonly Color AccentBlue = new(0.31f, 0.58f, 1.0f);
-    private static readonly Color AccentRed = new(1.0f, 0.35f, 0.32f);
-    private static readonly Color AccentGreen = new(0.30f, 0.85f, 0.68f);
+    // ---------- 顶部居中赛况条 ----------
+    private PanelContainer? _scoreboard;
+    private Label? _modeTag;
+    private PanelContainer? _phasePill;
+    private Label? _phaseLabel;
+    private Label? _scoreUsLabel;
+    private Label? _scoreThemLabel;
+    private Label? _timerLabel;
+    private HSeparator? _noticeDivider;
+    private Label? _noticeLine;
 
-    private PanelContainer? _status;
-    private Label? _statusMode;
-    private Label? _statusPhase;
-    private Label? _statusTimer;
-    private Label? _statusScore;
-    private Label? _statusPenalty;
-    private Label? _statusBreakdown;
-    private Label? _statusEnd;
-    private Label? _usStatus;
-    private Label? _themStatus;
+    // ---------- 左上双车遥测与明细卡 ----------
+    private PanelContainer? _telemetry;
+    private Label? _usStateBadgeText;
+    private PanelContainer? _usStateBadgePill;
+    private Label? _usActionLabel;
+    private Label? _themStateBadgeText;
+    private PanelContainer? _themStateBadgePill;
+    private Label? _themActionLabel;
+    private Label? _penaltyLabel;
+    private Label? _breakdownLabel;
 
-    private PanelContainer? _events;
-    private RichTextLabel? _eventsBody;
-    private PanelContainer? _help;
-    private Label? _helpBody;
+    // ---------- 右上可视化操作台 ----------
+    private PanelContainer? _operator;
+    private Button? _cameraChipButton;
+    private Button? _primaryActionButton;
+    private Button? _resetButton;
+    private Button? _restartUsButton;
+    private Button? _restartThemButton;
+    private Button? _editorButton;
+    private Button? _openReplayButton;
     private Label? _controllerSource;
     private bool _controllerSourceWarning;
+    private PanelContainer? _controllerStatusBox;
     private Label? _controllerStatus;
     private bool _controllerNoticeActive;
     private Button? _settingsButton;
+    private Button? _reviewButton;
 
+    // ---------- 左下可折叠实时事件流 ----------
+    private PanelContainer? _events;
+    private Label? _eventsCountLabel;
+    private Button? _eventsToggleButton;
+    private PanelContainer? _eventsWell;
+    private RichTextLabel? _eventsBody;
+    private bool _eventsCollapsed;
+
+    // ---------- 底部回放条 ----------
     private PanelContainer? _replayBar;
     private Label? _replayTick;
     private HSlider? _timeline;
     private Button? _playButton;
 
+    // ---------- 布局编辑器顶栏 + 底部上下文工具胶囊 ----------
     private PanelContainer? _editorBar;
-    private Label? _editorInfo;
-    private Label? _editorStatus;
-    private Button? _editorApply;
+    private Label? _editorSelectedLabel;
+    private Label? _editorPoseLabel;
+    private Label? _editorStatusLabel;
+    private Button? _editorApplyBtn;
+    private Button? _editorUndoBtn;
+    private Button? _editorRedoBtn;
+    private Button? _editorRestoreBtn;
+    private Button? _editorOpenBtn;
+    private Button? _editorSaveBtn;
+    private Button? _editorCloseBtn;
+    private PanelContainer? _editorContextBar;
+    private HBoxContainer? _editorContextRow;
+    private Button? _editorAddBlockBtn;
+    private Button? _editorToggleKindBtn;
+    private Button? _editorRemoveBlockBtn;
+    private Button? _editorSnapBtn;
+    private Button? _editorRotateCcwBtn;
+    private Button? _editorRotateCwBtn;
     private bool _editorActive;
 
-    // 瞬时提示 (被拒绝的快捷键等): 只影响状态卡底行的显示, 不参与任何规则/状态计算。
+    // ---------- 实车复盘模式顶条 ----------
+    private PanelContainer? _reviewBanner;
+    private Button? _reviewCameraBtn;
+    private Button? _reviewCloseBtn;
+    private bool _realReviewActive;
+    private float _reviewDrawerWidth = 430f;
+
+    // ---------- 小视口紧凑滚动容器 ----------
+    private ScrollContainer? _compactScroll;
+    private Control? _compactContent;
+    private bool _compactLayout;
+
+    // 瞬时提示 (被拒绝的快捷键等): 只影响赛况条底行显示，不参与任何规则计算。
     private string? _notice;
     private ulong _noticeUntilMs;
     private int _noticeSeq;
     private int _lastNoticeSeq;
 
+    // 主按钮样式缓存，避免每帧重复重建 StyleBox。
+    private string _primaryButtonStyleKey = "";
+
     public override void _Ready()
     {
         SetAnchorsPreset(LayoutPreset.FullRect);
         MouseFilter = MouseFilterEnum.Ignore;
+        Theme = UiTheme.GetSharedTheme();
         Resized += UpdatePivot;
 
-        BuildStatusCard();
+        BuildScoreboard();
+        BuildTelemetryCard();
+        BuildOperatorCard();
         BuildEventCard();
-        BuildHelpCard();
         BuildReplayBar();
-        BuildEditorBar();
+        BuildEditorBars();
+        BuildReviewBanner();
+
+        _compactScroll = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+            Visible = false,
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        _compactContent = new Control
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        AddChild(_compactScroll);
+        _compactScroll.AddChild(_compactContent);
         UpdatePivot();
     }
 
@@ -79,111 +146,729 @@ public partial class HudPanel : Control
         UpdatePivot();
     }
 
+    /// <summary>折叠或展开左下实时事件流 (纯表现状态，不影响事件缓冲)。</summary>
+    public void SetEventsCollapsed(bool collapsed)
+    {
+        _eventsCollapsed = collapsed;
+        if (_eventsWell is not null)
+        {
+            _eventsWell.Visible = !collapsed;
+        }
+        if (_eventsToggleButton is not null)
+        {
+            _eventsToggleButton.Text = collapsed ? "▸ 展开" : "▾ 收起";
+            _eventsToggleButton.TooltipText = collapsed ? "展开实时事件流" : "收起实时事件流";
+        }
+    }
+
+    /// <summary>
+    /// 切换实车复盘模式下的 HUD 状态: 隐藏冻结的原比赛卡片与事件流，
+    /// 仅在左侧 3D 区域顶部居中显示醒目的复盘模式徽标条。
+    /// </summary>
+    public void SetRealReviewMode(bool active, float rightDrawerWidth = 430f)
+    {
+        _realReviewActive = active;
+        _reviewDrawerWidth = Math.Max(0f, rightDrawerWidth);
+        SyncModeVisibility();
+    }
+
     private void UpdatePivot()
     {
         PivotOffset = Size / 2.0f;
     }
 
-    private void BuildStatusCard()
+    public override void _Process(double delta)
     {
-        _status = MakeCard(new Vector2(380, 240), AccentBlue);
-        SetAnchoredRect(_status, 0, 0, 0, 0, 16, 16, 396, 256);
-        AddChild(_status);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 6);
-        _status.AddChild(vbox);
-
-        _statusMode = AddLabel(vbox, "WUSHU RING  /  MATCH CONTROL", 11, AccentBlue);
-        _statusPhase = AddLabel(vbox, "准备", 18, TextPrimary);
-
-        var clockRow = new HBoxContainer();
-        clockRow.AddThemeConstantOverride("separation", 10);
-        vbox.AddChild(clockRow);
-        AddLabel(clockRow, "剩余时间", 11, TextSecondary, new Vector2(74, 0));
-        _statusTimer = AddLabel(clockRow, "--.- s", 16, AccentYellow);
-
-        var scoreRow = new HBoxContainer();
-        scoreRow.AddThemeConstantOverride("separation", 10);
-        vbox.AddChild(scoreRow);
-        AddLabel(scoreRow, "比分", 11, TextSecondary, new Vector2(74, 0));
-        _statusScore = AddLabel(scoreRow, "0 : 0", 20, TextPrimary);
-        _statusScore.AddThemeColorOverride("font_shadow_color", new Color(0, 0, 0, 0.5f));
-        _statusScore.AddThemeConstantOverride("shadow_offset_x", 1);
-        _statusScore.AddThemeConstantOverride("shadow_offset_y", 1);
-
-        _statusPenalty = AddLabel(vbox, "重启判罚  我方 0 / 对手 0", 11, TextSecondary);
-        _statusBreakdown = AddLabel(vbox, "明细  我方 —  /  对手 —", 11, TextSecondary);
-        _statusBreakdown.ClipText = true;
-
-        var teamRow = new HBoxContainer();
-        teamRow.AddThemeConstantOverride("separation", 6);
-        teamRow.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        vbox.AddChild(teamRow);
-        _usStatus = AddTeamCard(teamRow, "我方  /  BLUE", AccentBlue);
-        _themStatus = AddTeamCard(teamRow, "对手  /  RED", AccentRed);
-
-        _statusEnd = AddLabel(vbox, "裁判台在线 · 等待指令", 11, AccentGreen);
-        _statusEnd.ClipText = true;
+        _ = delta;
+        LayoutCards();
     }
+
+    private void SyncModeVisibility()
+    {
+        if (_scoreboard is null || _telemetry is null || _operator is null || _events is null
+            || _replayBar is null || _editorBar is null || _editorContextBar is null
+            || _reviewBanner is null || _compactScroll is null)
+        {
+            return;
+        }
+
+        if (_realReviewActive)
+        {
+            _scoreboard.Visible = false;
+            _telemetry.Visible = false;
+            _operator.Visible = false;
+            _events.Visible = false;
+            _replayBar.Visible = false;
+            _editorBar.Visible = false;
+            _editorContextBar.Visible = false;
+            _compactScroll.Visible = false;
+            _reviewBanner.Visible = true;
+            return;
+        }
+
+        _reviewBanner.Visible = false;
+        _editorBar.Visible = _editorActive;
+        _editorContextBar.Visible = _editorActive;
+
+        var showMatchHud = !_editorActive;
+        _scoreboard.Visible = showMatchHud;
+        _telemetry.Visible = showMatchHud;
+        _operator.Visible = showMatchHud;
+        _events.Visible = showMatchHud;
+        if (_editorActive)
+        {
+            _replayBar.Visible = false;
+            _compactScroll.Visible = false;
+        }
+        else
+        {
+            _replayBar.Visible = _lastMode == SessionMode.Replay;
+            _compactScroll.Visible = _compactLayout;
+        }
+    }
+
+    // 将可见视口四角反变换到中心缩放后的局部坐标系，再按当前模式定位各浮层卡片。
+    private void LayoutCards()
+    {
+        if (_scoreboard is null || _telemetry is null || _operator is null || _events is null
+            || _replayBar is null || _editorBar is null || _editorContextBar is null
+            || _reviewBanner is null || _compactScroll is null || _compactContent is null)
+        {
+            return;
+        }
+
+        var viewport = GetViewport().GetVisibleRect();
+        var inverse = GetGlobalTransformWithCanvas().AffineInverse();
+        var topLeft = inverse * viewport.Position;
+        var bottomRight = inverse * viewport.End;
+        const float margin = 12f;
+        const float gap = 10f;
+        var width = Math.Max(0f, bottomRight.X - topLeft.X - margin * 2);
+        var height = Math.Max(0f, bottomRight.Y - topLeft.Y - margin * 2);
+        var left = topLeft.X + margin;
+        var top = topLeft.Y + margin;
+        var bottom = bottomRight.Y - margin;
+
+        if (_realReviewActive)
+        {
+            var leftAreaWidth = Math.Max(220f, width - _reviewDrawerWidth - gap);
+            var bannerWidth = Math.Min(leftAreaWidth, Math.Max(476f, _reviewBanner.GetCombinedMinimumSize().X));
+            var bannerHeight = Math.Max(42f, _reviewBanner.GetCombinedMinimumSize().Y);
+            PlaceCard(_reviewBanner, left + Math.Max(0f, (leftAreaWidth - bannerWidth) * 0.5f), top, bannerWidth, bannerHeight);
+            return;
+        }
+
+        if (_editorActive)
+        {
+            if (_compactLayout)
+            {
+                ExitCompactLayout();
+            }
+            var editorHeight = Math.Max(54f, _editorBar.GetCombinedMinimumSize().Y);
+            PlaceCard(_editorBar, left, top, width, editorHeight);
+
+            var contextContentW = _editorContextRow is not null
+                ? _editorContextRow.GetCombinedMinimumSize().X + 24f
+                : 540f;
+            var contextWidth = Math.Min(width, Math.Max(420f, contextContentW));
+            var contextHeight = Math.Max(46f, _editorContextBar.GetCombinedMinimumSize().Y);
+            PlaceCard(_editorContextBar, left + (width - contextWidth) * 0.5f, bottom - contextHeight,
+                contextWidth, contextHeight);
+            return;
+        }
+
+        // 常规与紧凑模式保持相同卡片宽度，防止换行文本高度在临界点逐帧抖动 (quality-guidelines.md)。
+        var telemetryWidth = Math.Clamp(width * 0.24f, 224f, 260f);
+        var operatorWidth = Math.Clamp(width * 0.25f, 236f, 276f);
+        var centerAvailable = width - telemetryWidth - operatorWidth - gap * 2;
+        var scoreboardMinW = Math.Max(320f, _scoreboard.GetCombinedMinimumSize().X);
+        var scoreboardWidth = Math.Min(432f, Math.Max(320f, centerAvailable));
+
+        var telemetryHeight = Math.Max(158f, _telemetry.GetCombinedMinimumSize().Y);
+        var operatorHeight = Math.Max(212f, _operator.GetCombinedMinimumSize().Y);
+        var scoreboardHeight = Math.Max(54f, _scoreboard.GetCombinedMinimumSize().Y);
+        var replayHeight = Math.Max(52f, _replayBar.GetCombinedMinimumSize().Y);
+
+        var eventBottom = bottom - (_replayBar.Visible ? replayHeight + gap : 0f);
+        var availableEventHeight = eventBottom - (top + telemetryHeight + gap);
+        var minEventHeight = _eventsCollapsed ? 38f : 96f;
+
+        var compact = centerAvailable < scoreboardMinW
+            || availableEventHeight < minEventHeight
+            || top + operatorHeight > eventBottom
+            || height < 320f;
+
+        if (compact != _compactLayout)
+        {
+            _compactLayout = compact;
+            foreach (var card in new Control[] { _scoreboard, _telemetry, _operator, _events, _replayBar })
+            {
+                card.Reparent(compact ? _compactContent : this, false);
+            }
+            _compactScroll.Visible = compact;
+        }
+
+        if (compact)
+        {
+            var stackMax = Math.Max(220f, width - 18f);
+            var compactScoreW = Math.Min(stackMax, Math.Max(scoreboardWidth, operatorWidth));
+            var compactTelW = Math.Min(stackMax, telemetryWidth);
+            var compactOpW = Math.Min(stackMax, operatorWidth);
+            var compactEvtW = Math.Min(stackMax, Math.Max(compactTelW, 276f));
+            var compactWidth = Math.Max(Math.Max(compactScoreW, compactTelW), Math.Max(compactOpW, compactEvtW));
+
+            var y = 0f;
+            PlaceCard(_scoreboard, 0, y, compactScoreW, scoreboardHeight);
+            y += scoreboardHeight + gap;
+            PlaceCard(_telemetry, 0, y, compactTelW, telemetryHeight);
+            y += telemetryHeight + gap;
+            PlaceCard(_operator, 0, y, compactOpW, operatorHeight);
+            y += operatorHeight + gap;
+            var evtH = _eventsCollapsed ? Math.Max(38f, _events.GetCombinedMinimumSize().Y) : 132f;
+            PlaceCard(_events, 0, y, compactEvtW, evtH);
+            y += evtH;
+            if (_replayBar.Visible)
+            {
+                y += gap;
+                PlaceCard(_replayBar, 0, y, compactWidth, replayHeight);
+                y += replayHeight;
+            }
+            _compactContent.CustomMinimumSize = new Vector2(compactWidth, y);
+            PlaceCard(_compactScroll, left, top, Math.Min(width, compactWidth + 18f), Math.Max(0f, bottom - top));
+            return;
+        }
+
+        // 常规布局: 顶部居中赛况条 + 左上双车卡 + 右上操作台 + 左下可折叠事件流 + 底部回放条
+        var scoreX = left + (width - scoreboardWidth) * 0.5f;
+        scoreX = Math.Clamp(scoreX, left + telemetryWidth + gap, left + width - operatorWidth - gap - scoreboardWidth);
+        PlaceCard(_scoreboard, scoreX, top, scoreboardWidth, scoreboardHeight);
+        PlaceCard(_telemetry, left, top, telemetryWidth, telemetryHeight);
+        PlaceCard(_operator, left + width - operatorWidth, top, operatorWidth, operatorHeight);
+
+        PlaceCard(_replayBar, left, bottom - replayHeight, width, replayHeight);
+        var eventWidth = Math.Min(316f, Math.Max(telemetryWidth, width * 0.28f));
+        var eventHeight = _eventsCollapsed
+            ? Math.Max(38f, _events.GetCombinedMinimumSize().Y)
+            : Math.Min(154f, availableEventHeight);
+        PlaceCard(_events, left, eventBottom - eventHeight, eventWidth, eventHeight);
+    }
+
+    private void ExitCompactLayout()
+    {
+        _compactLayout = false;
+        if (_scoreboard is null || _telemetry is null || _operator is null || _events is null
+            || _replayBar is null || _compactScroll is null)
+        {
+            return;
+        }
+        foreach (var card in new Control[] { _scoreboard, _telemetry, _operator, _events, _replayBar })
+        {
+            card.Reparent(this, false);
+        }
+        _compactScroll.Visible = false;
+    }
+
+    private static void PlaceCard(Control card, float x, float y, float width, float height)
+    {
+        SetAnchoredRect(card, 0, 0, 0, 0, x, y, x + width, y + height);
+    }
+
+    // ---------- 顶部居中赛况条 ----------
+
+    private void BuildScoreboard()
+    {
+        _scoreboard = MakeFloatingCard(new Vector2(320, 54), accentTop: null, padX: 14, padY: 8);
+        AddChild(_scoreboard);
+
+        var root = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        root.AddThemeConstantOverride("separation", 6);
+        _scoreboard.AddChild(root);
+
+        var mainRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        mainRow.AddThemeConstantOverride("separation", 10);
+        root.AddChild(mainRow);
+
+        // 左段: 模式微标 + 阶段胶囊
+        var leftMeta = new VBoxContainer
+        {
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        leftMeta.AddThemeConstantOverride("separation", 2);
+        mainRow.AddChild(leftMeta);
+
+        _modeTag = UiTheme.CreateLabel(leftMeta, $"LIVE · {MatchEngine.CoreVersion}", 10, UiTheme.TextMuted,
+            UiTheme.MonoRegular, expandX: false, clipText: false);
+        (_phasePill, _phaseLabel) = UiTheme.CreateBadge(leftMeta, "发令准备", UiTheme.AccentGreen, 11);
+
+        var leftSpacer = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        mainRow.AddChild(leftSpacer);
+
+        // 中段: 蓝方比分 : 红方比分
+        var scoreBox = new HBoxContainer
+        {
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        scoreBox.AddThemeConstantOverride("separation", 8);
+        mainRow.AddChild(scoreBox);
+
+        UiTheme.CreateLabel(scoreBox, "蓝方", 11, UiTheme.AccentBlue, UiTheme.SansSemiBold, expandX: false, clipText: false);
+        _scoreUsLabel = UiTheme.CreateLabel(scoreBox, "0", 24, UiTheme.TextPrimary, UiTheme.MonoBold, expandX: false, clipText: false);
+        UiTheme.CreateLabel(scoreBox, ":", 18, UiTheme.TextMuted, UiTheme.MonoBold, expandX: false, clipText: false);
+        _scoreThemLabel = UiTheme.CreateLabel(scoreBox, "0", 24, UiTheme.TextPrimary, UiTheme.MonoBold, expandX: false, clipText: false);
+        UiTheme.CreateLabel(scoreBox, "红方", 11, UiTheme.AccentRed, UiTheme.SansSemiBold, expandX: false, clipText: false);
+
+        var rightSpacer = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        mainRow.AddChild(rightSpacer);
+
+        var divider = new VSeparator { MouseFilter = MouseFilterEnum.Ignore };
+        mainRow.AddChild(divider);
+
+        // 右段: 等宽倒计时
+        var clockBox = new VBoxContainer
+        {
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        clockBox.AddThemeConstantOverride("separation", 0);
+        mainRow.AddChild(clockBox);
+        var clockCaption = UiTheme.CreateLabel(clockBox, "剩余时间", 10, UiTheme.TextMuted, UiTheme.SansRegular, expandX: false, clipText: false);
+        clockCaption.HorizontalAlignment = HorizontalAlignment.Right;
+        _timerLabel = UiTheme.CreateLabel(clockBox, "120.0 s", 17, UiTheme.AccentAmber, UiTheme.MonoBold,
+            new Vector2(76, 0), expandX: false, clipText: false);
+        _timerLabel.HorizontalAlignment = HorizontalAlignment.Right;
+
+        // 底部条件通知细条 (读秒 / 终局 / 瞬时提示，无内容时隐藏省高度)
+        _noticeDivider = new HSeparator { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        root.AddChild(_noticeDivider);
+        _noticeLine = UiTheme.CreateNoteLabel(root, "", 11, UiTheme.AccentAmber, font: UiTheme.SansSemiBold);
+        _noticeLine.HorizontalAlignment = HorizontalAlignment.Center;
+        _noticeLine.Visible = false;
+    }
+
+    // ---------- 左上双车遥测与明细卡 ----------
+
+    private void BuildTelemetryCard()
+    {
+        _telemetry = MakeFloatingCard(new Vector2(224, 158), accentTop: UiTheme.AccentBlue, padX: 11, padY: 9);
+        AddChild(_telemetry);
+
+        var vbox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 6);
+        _telemetry.AddChild(vbox);
+
+        var header = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        header.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(header);
+        UiTheme.CreateLabel(header, "双车状态与明细", 11, UiTheme.TextSecondary, UiTheme.SansSemiBold, expandX: true, clipText: false);
+
+        (_usStateBadgePill, _usStateBadgeText, _usActionLabel) = AddRobotSubCard(vbox, "我方 · BLUE", UiTheme.AccentBlue);
+        (_themStateBadgePill, _themStateBadgeText, _themActionLabel) = AddRobotSubCard(vbox, "对手 · RED", UiTheme.AccentRed);
+
+        var sep = new HSeparator { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddChild(sep);
+
+        _penaltyLabel = UiTheme.CreateNoteLabel(vbox, "重启判罚  蓝 0 · 红 0", 11, UiTheme.TextSecondary);
+        _breakdownLabel = UiTheme.CreateNoteLabel(vbox, "得分明细  蓝 — · 红 —", 11, UiTheme.TextSecondary);
+    }
+
+    private static (PanelContainer Pill, Label BadgeText, Label ActionLabel) AddRobotSubCard(
+        VBoxContainer parent, string title, Color accent)
+    {
+        var panel = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        panel.AddThemeStyleboxOverride("panel", UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceRaised, UiTheme.RadiusControl, 8, 5));
+        parent.AddChild(panel);
+
+        var vbox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 3);
+        panel.AddChild(vbox);
+
+        var top = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        top.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(top);
+        UiTheme.CreateLabel(top, title, 10, accent, UiTheme.SansSemiBold, expandX: true, clipText: false);
+        var (pill, badgeText) = UiTheme.CreateBadge(top, "WAIT", accent, 10, UiTheme.MonoBold);
+
+        var action = UiTheme.CreateNoteLabel(vbox, "等待发令", 12, UiTheme.TextPrimary);
+        return (pill, badgeText, action);
+    }
+
+    // ---------- 右上可视化操作台 ----------
+
+    private void BuildOperatorCard()
+    {
+        _operator = MakeFloatingCard(new Vector2(236, 212), accentTop: null, padX: 11, padY: 9);
+        AddChild(_operator);
+
+        var vbox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 6);
+        _operator.AddChild(vbox);
+
+        // 标题 + 可点击镜头切换胶囊
+        var header = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        header.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(header);
+        UiTheme.CreateLabel(header, "赛事控制台", 11, UiTheme.TextSecondary, UiTheme.SansSemiBold, expandX: true, clipText: false);
+
+        _cameraChipButton = MakeActionButton("镜头: 概览  C", UiButtonVariant.Ghost, UiTheme.AccentBlue, new Vector2(0, 24), padX: 8, padY: 2);
+        _cameraChipButton.AddThemeFontSizeOverride("font_size", 11);
+        _cameraChipButton.TooltipText = "循环切换镜头：概览 → 跟随 → 俯视 (快捷键 C)";
+        header.AddChild(_cameraChipButton);
+
+        // 主控按钮: 发令 / 暂停 / 继续
+        _primaryActionButton = MakeActionButton("▶  发令开赛   Enter", UiButtonVariant.Primary, UiTheme.AccentGreen, new Vector2(0, 34), padX: 10, padY: 6);
+        _primaryActionButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _primaryActionButton.AddThemeFontSizeOverride("font_size", 13);
+        _primaryActionButton.TooltipText = "发令开始比赛 (Enter) / 暂停与继续 (P)";
+        vbox.AddChild(_primaryActionButton);
+        _primaryButtonStyleKey = "prep";
+
+        // 裁判次级行: 重置 / 蓝重启 / 红重启
+        var refereeRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        refereeRow.AddThemeConstantOverride("separation", 5);
+        vbox.AddChild(refereeRow);
+
+        _resetButton = MakeActionButton("重置 F5", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
+        _resetButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _resetButton.AddThemeFontSizeOverride("font_size", 11);
+        _resetButton.TooltipText = "按当前设置重置为同 seed 新比赛；回放模式回到实况 (F5)";
+        refereeRow.AddChild(_resetButton);
+
+        _restartUsButton = MakeActionButton("蓝重启 R", UiButtonVariant.Danger, UiTheme.AccentRed, new Vector2(0, 28), padX: 6, padY: 4);
+        _restartUsButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _restartUsButton.AddThemeFontSizeOverride("font_size", 11);
+        _restartUsButton.TooltipText = "真实重启我方机器人回出发区，对手 +3 分 (R，仅实况进行/暂停)";
+        refereeRow.AddChild(_restartUsButton);
+
+        _restartThemButton = MakeActionButton("红重启 T", UiButtonVariant.Danger, UiTheme.AccentRed, new Vector2(0, 28), padX: 6, padY: 4);
+        _restartThemButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _restartThemButton.AddThemeFontSizeOverride("font_size", 11);
+        _restartThemButton.TooltipText = "真实重启对手机器人回出发区，我方 +3 分 (T，仅实况进行/暂停)";
+        refereeRow.AddChild(_restartThemButton);
+
+        // 模式工具行: 布局编辑 / 打开回放
+        var modeRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        modeRow.AddThemeConstantOverride("separation", 5);
+        vbox.AddChild(modeRow);
+
+        _editorButton = MakeActionButton("布局编辑  E", UiButtonVariant.Secondary, UiTheme.AccentAmber, new Vector2(0, 28), padX: 8, padY: 4);
+        _editorButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _editorButton.AddThemeFontSizeOverride("font_size", 11);
+        _editorButton.TooltipText = "进入场地与能量块布局编辑模式 (E，仅实况发令前)";
+        modeRow.AddChild(_editorButton);
+
+        _openReplayButton = MakeActionButton("打开回放  L", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 8, padY: 4);
+        _openReplayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _openReplayButton.AddThemeFontSizeOverride("font_size", 11);
+        _openReplayButton.TooltipText = "加载 CLI 录制的回放 JSON 文件 (L)";
+        modeRow.AddChild(_openReplayButton);
+
+        var sep = new HSeparator { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddChild(sep);
+
+        // 控制器来源与状态告警
+        _controllerSource = UiTheme.CreateNoteLabel(vbox, "控制器  我方 内置 FSM · 对手 内置 FSM", 11, UiTheme.AccentGreen);
+
+        _controllerStatusBox = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _controllerStatusBox.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(UiTheme.AccentGreen, UiTheme.SurfaceInset, UiTheme.RadiusControl, 8, 5));
+        vbox.AddChild(_controllerStatusBox);
+        _controllerStatus = UiTheme.CreateNoteLabel(_controllerStatusBox, "", 11, UiTheme.AccentGreen);
+
+        // 系统入口行: 设置 / 实车复盘
+        var sysRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        sysRow.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(sysRow);
+
+        _settingsButton = MakeActionButton("⚙ 设置  F10", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 30), padX: 8, padY: 4);
+        _settingsButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _settingsButton.AddThemeFontSizeOverride("font_size", 12);
+        _settingsButton.TooltipText = "打开桌面控制台设置 (F10)";
+        sysRow.AddChild(_settingsButton);
+
+        _reviewButton = MakeActionButton("实车复盘", UiButtonVariant.Secondary, UiTheme.AccentAmber, new Vector2(0, 30), padX: 8, padY: 4);
+        _reviewButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _reviewButton.AddThemeFontSizeOverride("font_size", 12);
+        _reviewButton.TooltipText = "打开独立实车记录复盘与采样参考点面板";
+        sysRow.AddChild(_reviewButton);
+    }
+
+    // ---------- 左下可折叠实时事件流 ----------
 
     private void BuildEventCard()
     {
-        _events = MakeCard(new Vector2(456, 154), AccentYellow);
-        PositionEventCard(replayVisible: false);
+        _events = MakeFloatingCard(new Vector2(224, 38), accentTop: UiTheme.AccentAmber, padX: 10, padY: 8);
         AddChild(_events);
 
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 4);
+        var vbox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 6);
         _events.AddChild(vbox);
-        AddLabel(vbox, "LIVE EVENT FEED  /  最近事件", 11, AccentYellow);
-        // 事件按类别配色 (裁判黄 / FSM 灰 / 得分绿); BBCode 需要转义消息里的 '['。
+
+        var header = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        header.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(header);
+
+        UiTheme.CreateLabel(header, "实时事件", 11, UiTheme.AccentAmber, UiTheme.SansSemiBold, expandX: false, clipText: false);
+        _eventsCountLabel = UiTheme.CreateLabel(header, "0 条", 10, UiTheme.TextMuted, UiTheme.MonoRegular, expandX: true, clipText: false);
+
+        _eventsToggleButton = MakeActionButton("▾ 收起", UiButtonVariant.Ghost, UiTheme.AccentAmber, new Vector2(0, 22), padX: 6, padY: 1);
+        _eventsToggleButton.AddThemeFontSizeOverride("font_size", 10);
+        _eventsToggleButton.TooltipText = "收起实时事件流";
+        _eventsToggleButton.Pressed += () => SetEventsCollapsed(!_eventsCollapsed);
+        header.AddChild(_eventsToggleButton);
+
+        _eventsWell = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _eventsWell.AddThemeStyleboxOverride("panel", UiTheme.MakeBox(UiTheme.SurfaceInset, UiTheme.BorderSubtle, UiTheme.RadiusControl, 8, 6));
+        vbox.AddChild(_eventsWell);
+
+        // 事件按类别配色 (裁判琥珀 / FSM 灰蓝 / 得分青绿); 保持 Pass + MouseForcePassScrollEvents=false
+        // 以确保滚轮只滚事件不缩镜头、左右拖拽可透传相机 (quality-guidelines.md)。
         _eventsBody = new RichTextLabel
         {
             BbcodeEnabled = true,
-            FitContent = true,
-            ScrollActive = false,
-            MouseFilter = MouseFilterEnum.Ignore,
+            FitContent = false,
+            ScrollActive = true,
+            ScrollFollowing = true,
+            MouseFilter = MouseFilterEnum.Pass,
+            MouseForcePassScrollEvents = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        _eventsBody.AddThemeFontSizeOverride("normal_font_size", 12);
-        _eventsBody.AddThemeColorOverride("default_color", TextPrimary);
-        vbox.AddChild(_eventsBody);
+        _eventsBody.AddThemeFontOverride("normal_font", UiTheme.MonoRegular);
+        _eventsBody.AddThemeFontSizeOverride("normal_font_size", 11);
+        _eventsBody.AddThemeColorOverride("default_color", UiTheme.TextPrimary);
+        _eventsWell.AddChild(_eventsBody);
     }
 
-    private void BuildHelpCard()
+    // ---------- 底部回放条 ----------
+
+    private void BuildReplayBar()
     {
-        // 高度比旧版 +54px: 控制台来源行(我方 FSM/外部进程名)与运行时/提示两行并存。
-        _help = MakeCard(new Vector2(306, 248), CardBorder);
-        SetAnchoredRect(_help, 1, 0, 1, 0, -322, 16, -16, 276);
-        AddChild(_help);
+        _replayBar = MakeFloatingCard(new Vector2(280, 52), accentTop: UiTheme.AccentBlue, padX: 12, padY: 8);
+        AddChild(_replayBar);
 
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 5);
-        _help.AddChild(vbox);
-        AddLabel(vbox, "OPERATOR PANEL  /  操作台", 11, AccentBlue);
-        _helpBody = AddLabel(vbox, "镜头 概览", 12, TextPrimary);
-        _helpBody.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _helpBody.ClipText = true;
-        _helpBody.SizeFlagsVertical = SizeFlags.ExpandFill;
-        // 当前装配的控制器来源（内置 FSM / 外部进程名）：无 driver 也常驻显示。
-        _controllerSource = AddLabel(vbox, "控制器  我方 内置 FSM  /  对手 内置 FSM", 10, AccentGreen);
-        _controllerSource.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _controllerSource.CustomMinimumSize = new Vector2(0, 28);
-        _controllerStatus = AddLabel(vbox, "", 10, AccentGreen);
-        _controllerStatus.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _controllerStatus.CustomMinimumSize = new Vector2(0, 44);
-        _controllerStatus.Visible = false;
-        _settingsButton = new Button
+        var replayScroll = new ScrollContainer
         {
-            Text = "⚙ 设置  (F10)",
-            CustomMinimumSize = new Vector2(0, 32),
-            FocusMode = FocusModeEnum.None,
-            TooltipText = "打开桌面设置",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            MouseFilter = MouseFilterEnum.Pass,
         };
-        ApplyButtonTheme(_settingsButton, AccentBlue);
-        vbox.AddChild(_settingsButton);
+        _replayBar.AddChild(replayScroll);
+
+        var hbox = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        hbox.AddThemeConstantOverride("separation", 6);
+        replayScroll.AddChild(hbox);
+
+        UiTheme.CreateBadge(hbox, "REPLAY", UiTheme.AccentBlue, 10, UiTheme.MonoBold);
+        _replayTick = UiTheme.CreateLabel(hbox, "tick -- / --", 12, UiTheme.TextPrimary, UiTheme.MonoBold,
+            new Vector2(118, 0), expandX: false, clipText: false);
+
+        // 使用纯单色几何符号与文字，避免 Windows 系统把 ⏸/⏮/⏪/⏩/⏭ 渲染为彩色 emoji 方块。
+        AddReplayButton(hbox, "|◀", "replay_seek_start", "首帧 (Home)", UiButtonVariant.Secondary, 38);
+        AddReplayButton(hbox, "‹", "replay_step_back", "上一步 (←)", UiButtonVariant.Secondary, 34);
+        _playButton = AddReplayButton(hbox, "▶ 播放", "replay_toggle", "播放 / 暂停 (Space)", UiButtonVariant.Primary, 76);
+        AddReplayButton(hbox, "›", "replay_step_fwd", "下一步 (→)", UiButtonVariant.Secondary, 34);
+        AddReplayButton(hbox, "▶|", "replay_seek_end", "末帧 (End)", UiButtonVariant.Secondary, 38);
+
+        _timeline = new HSlider
+        {
+            CustomMinimumSize = new Vector2(180, 24),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            TooltipText = "拖动时间轴跳转到任意 tick",
+            FocusMode = FocusModeEnum.None,
+        };
+        hbox.AddChild(_timeline);
+        _replayBar.Visible = false;
     }
+
+    private Button AddReplayButton(HBoxContainer parent, string text, string action, string tooltip,
+        UiButtonVariant variant, float minWidth)
+    {
+        var button = MakeActionButton(text, variant, UiTheme.AccentBlue, new Vector2(minWidth, 32), padX: 8, padY: 4);
+        button.AddThemeFontSizeOverride("font_size", 12);
+        button.TooltipText = tooltip;
+        button.Pressed += () => Input.ParseInputEvent(new InputEventAction { Action = action, Pressed = true });
+        parent.AddChild(button);
+        return button;
+    }
+
+    // ---------- 布局编辑器: 顶部单行栏 + 底部浮动上下文工具胶囊 ----------
+
+    private void BuildEditorBars()
+    {
+        _editorBar = MakeFloatingCard(new Vector2(320, 54), accentTop: UiTheme.AccentAmber, padX: 12, padY: 8);
+        AddChild(_editorBar);
+
+        var topScroll = new ScrollContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        _editorBar.AddChild(topScroll);
+
+        var row = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        row.AddThemeConstantOverride("separation", 8);
+        topScroll.AddChild(row);
+
+        UiTheme.CreateBadge(row, "布局编辑", UiTheme.AccentAmber, 11);
+
+        var infoCol = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            CustomMinimumSize = new Vector2(200, 0),
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        infoCol.AddThemeConstantOverride("separation", 1);
+        row.AddChild(infoCol);
+
+        var infoTop = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        infoTop.AddThemeConstantOverride("separation", 8);
+        infoCol.AddChild(infoTop);
+        _editorSelectedLabel = UiTheme.CreateLabel(infoTop, "选中: 场地整体", 12, UiTheme.TextPrimary, UiTheme.SansSemiBold, expandX: false, clipText: false);
+        _editorPoseLabel = UiTheme.CreateLabel(infoTop, "x=0.00m y=0.00m θ=0.0°", 11, UiTheme.TextSecondary, UiTheme.MonoRegular, expandX: true, clipText: true);
+
+        _editorStatusLabel = UiTheme.CreateLabel(infoCol, "拖动移动所选对象 · 方向键微调 0.05m", 11, UiTheme.AccentGreen, UiTheme.SansRegular, expandX: true, clipText: true);
+
+        _editorUndoBtn = MakeActionButton("撤销", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(48, 30), padX: 7, padY: 4);
+        _editorUndoBtn.TooltipText = "撤销上一步编辑 (Ctrl+Z)";
+        row.AddChild(_editorUndoBtn);
+
+        _editorRedoBtn = MakeActionButton("重做", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(48, 30), padX: 7, padY: 4);
+        _editorRedoBtn.TooltipText = "重做编辑 (Ctrl+Y)";
+        row.AddChild(_editorRedoBtn);
+
+        row.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
+
+        _editorOpenBtn = MakeActionButton("打开", UiButtonVariant.Ghost, UiTheme.AccentBlue, new Vector2(48, 30), padX: 7, padY: 4);
+        _editorOpenBtn.TooltipText = "打开场景 JSON 文件";
+        row.AddChild(_editorOpenBtn);
+
+        _editorSaveBtn = MakeActionButton("另存为", UiButtonVariant.Ghost, UiTheme.AccentBlue, new Vector2(56, 30), padX: 7, padY: 4);
+        _editorSaveBtn.TooltipText = "将当前草稿保存为 arena-layout-v1 JSON";
+        row.AddChild(_editorSaveBtn);
+
+        _editorRestoreBtn = MakeActionButton("恢复官方", UiButtonVariant.Ghost, UiTheme.AccentAmber, new Vector2(66, 30), padX: 7, padY: 4);
+        _editorRestoreBtn.TooltipText = "恢复 2026 官方默认场地与能量块布局";
+        row.AddChild(_editorRestoreBtn);
+
+        row.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
+
+        _editorCloseBtn = MakeActionButton("退出 E", UiButtonVariant.Danger, UiTheme.AccentRed, new Vector2(60, 30), padX: 8, padY: 4);
+        _editorCloseBtn.TooltipText = "放弃未应用草稿并退出编辑模式 (E)";
+        row.AddChild(_editorCloseBtn);
+
+        _editorApplyBtn = MakeActionButton("应用 Enter", UiButtonVariant.Primary, UiTheme.AccentGreen, new Vector2(92, 30), padX: 10, padY: 4);
+        _editorApplyBtn.TooltipText = "应用当前布局并重建仿真会话 (Enter)";
+        row.AddChild(_editorApplyBtn);
+
+        _editorBar.Visible = false;
+
+        // 底部居中上下文浮动操作胶囊: 补全纯快捷键的块/吸附/旋转按钮
+        _editorContextBar = MakeFloatingCard(new Vector2(360, 44), accentTop: null, padX: 10, padY: 6);
+        AddChild(_editorContextBar);
+
+        var ctxScroll = new ScrollContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        _editorContextBar.AddChild(ctxScroll);
+
+        var ctxRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        ctxRow.AddThemeConstantOverride("separation", 6);
+        ctxScroll.AddChild(ctxRow);
+        _editorContextRow = ctxRow;
+
+        _editorAddBlockBtn = MakeActionButton("+ 添加块  B", UiButtonVariant.Secondary, UiTheme.AccentGreen, new Vector2(0, 30), padX: 10, padY: 4);
+        _editorAddBlockBtn.TooltipText = "在首个空位添加一枚增益能量块 (B)";
+        ctxRow.AddChild(_editorAddBlockBtn);
+
+        _editorToggleKindBtn = MakeActionButton("切类型  K", UiButtonVariant.Secondary, UiTheme.AccentAmber, new Vector2(0, 30), padX: 10, padY: 4);
+        _editorToggleKindBtn.TooltipText = "切换选中能量块的增益/减益类型 (K)";
+        ctxRow.AddChild(_editorToggleKindBtn);
+
+        _editorRemoveBlockBtn = MakeActionButton("删除块  Del", UiButtonVariant.Danger, UiTheme.AccentRed, new Vector2(0, 30), padX: 10, padY: 4);
+        _editorRemoveBlockBtn.TooltipText = "删除当前选中的能量块 (Delete)";
+        ctxRow.AddChild(_editorRemoveBlockBtn);
+
+        ctxRow.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
+
+        _editorSnapBtn = MakeActionButton("吸附: 开  S", UiButtonVariant.ToggleChip, UiTheme.AccentBlue, new Vector2(0, 30), padX: 10, padY: 4, active: true);
+        _editorSnapBtn.TooltipText = "开关网格与角度吸附 0.01m / 5° (S)";
+        ctxRow.AddChild(_editorSnapBtn);
+
+        ctxRow.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
+
+        _editorRotateCcwBtn = MakeActionButton("↺ -5°  [", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 30), padX: 8, padY: 4);
+        _editorRotateCcwBtn.TooltipText = "逆时针旋转场地 5° ([)";
+        ctxRow.AddChild(_editorRotateCcwBtn);
+
+        _editorRotateCwBtn = MakeActionButton("↻ +5°  ]", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 30), padX: 8, padY: 4);
+        _editorRotateCwBtn.TooltipText = "顺时针旋转场地 5° (])";
+        ctxRow.AddChild(_editorRotateCwBtn);
+
+        _editorContextBar.Visible = false;
+    }
+
+    // ---------- 实车复盘模式顶部状态条 ----------
+
+    private void BuildReviewBanner()
+    {
+        _reviewBanner = MakeFloatingCard(new Vector2(320, 42), accentTop: UiTheme.AccentAmber, padX: 12, padY: 7);
+        AddChild(_reviewBanner);
+
+        var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        row.AddThemeConstantOverride("separation", 10);
+        _reviewBanner.AddChild(row);
+
+        UiTheme.CreateBadge(row, "实车复盘模式", UiTheme.AccentAmber, 11);
+        var info = UiTheme.CreateLabel(row, "比赛已挂起 · 仅展示记录投影", 12, UiTheme.TextPrimary, UiTheme.SansRegular, expandX: true, clipText: true);
+        info.TooltipText = "实车复盘独立于模拟器内核，高度为显示投影而非实测；关闭后自动恢复原比赛与相机状态";
+
+        _reviewCameraBtn = MakeActionButton("镜头  C", UiButtonVariant.Ghost, UiTheme.AccentBlue, new Vector2(0, 26), padX: 8, padY: 2);
+        _reviewCameraBtn.AddThemeFontSizeOverride("font_size", 11);
+        _reviewCameraBtn.TooltipText = "切换复盘观察视角 (C)";
+        row.AddChild(_reviewCameraBtn);
+
+        _reviewCloseBtn = MakeActionButton("退出复盘  Esc", UiButtonVariant.Danger, UiTheme.AccentRed, new Vector2(0, 26), padX: 10, padY: 2);
+        _reviewCloseBtn.AddThemeFontSizeOverride("font_size", 11);
+        _reviewCloseBtn.TooltipText = "关闭实车复盘并恢复比赛界面 (Esc)";
+        row.AddChild(_reviewCloseBtn);
+
+        _reviewBanner.Visible = false;
+    }
+
+    // ---------- 外部回调接线 ----------
 
     /// <summary>Wires the glass-console settings button to the desktop shell.</summary>
     public void ConfigureSettings(Action onOpen)
@@ -194,518 +879,73 @@ public partial class HudPanel : Control
         }
     }
 
-    /// <summary>
-    /// Surfaces a settings-panel preflight outcome on the existing controller
-    /// status line. Presentation only; the next driver status update naturally
-    /// replaces it once a match starts.
-    /// </summary>
-    public void ShowPreflightNotice(string role, bool ok, string message)
+    public void ConfigureRealReview(Action onOpen)
     {
-        var roleLabel = role == RoleNames.Us ? "我方" : "对手";
-        ShowNotice($"预检 {roleLabel} {(ok ? "通过" : "失败")} · {message}", ok);
+        if (_reviewButton is not null)
+        {
+            _reviewButton.Pressed += onOpen;
+        }
     }
 
-    /// <summary>
-    /// 壳层级提示(设置保存/视觉源装配/驱动): 与预检共用同一条状态行, 下一场开赛后
-    /// 由 driver 状态自然覆盖。只做呈现, 不参与任何仿真状态。
-    /// </summary>
-    public void ShowNotice(string message, bool ok)
+    public void ConfigureReviewBanner(Action onCycleCamera, Action onCloseReview)
     {
-        if (_controllerStatus is null)
+        if (_reviewCameraBtn is not null)
         {
-            return;
+            _reviewCameraBtn.Pressed += onCycleCamera;
         }
-        _controllerNoticeActive = true;
-        _controllerStatus.Visible = true;
-        _controllerStatus.Text = message;
-        _controllerStatus.AddThemeColorOverride("font_color", ok ? AccentGreen : AccentRed);
+        if (_reviewCloseBtn is not null)
+        {
+            _reviewCloseBtn.Pressed += onCloseReview;
+        }
     }
 
-    /// <summary>
-    /// 当前装配的控制器来源（我方 = 内置 FSM 或外部进程名）：与 driver 是否运行无关，
-    /// 装配变化时由 Main 刷新。warning = 该来源被拒绝/回退（红色告警）。
-    /// </summary>
-    public void UpdateControllerSources(string usSource, string themSource, bool warning)
+    /// <summary>Wires the operator panel's direct match/view action buttons to Main handlers.</summary>
+    public void ConfigureMatchActions(
+        Action onPrimaryToggle,
+        Action onReset,
+        Action onRestartUs,
+        Action onRestartThem,
+        Action onCycleCamera,
+        Action onToggleEditor,
+        Action onOpenReplay)
     {
-        if (_controllerSource is null)
-        {
-            return;
-        }
-        var text = $"控制器  我方 {usSource}  /  对手 {themSource}";
-        if (_controllerSource.Text == text && _controllerSourceWarning == warning)
-        {
-            return;
-        }
-        _controllerSourceWarning = warning;
-        _controllerSource.Text = text;
-        _controllerSource.AddThemeColorOverride("font_color", warning ? AccentRed : AccentGreen);
-    }
-
-    /// <summary>Shows external-controller lifecycle/fault status without touching match rules.</summary>
-    public void UpdateControllerStatus(DesktopLiveStatus? status)
-    {
-        if (_controllerStatus is null)
-        {
-            return;
-        }
-        if (status is null || (!status.UsController.Configured && !status.ThemController.Configured))
-        {
-            // 没有 driver 时保留最近一次壳层级提示（设置保存/预检/装配拒绝），
-            // 一旦出现 driver 状态就由下面的运行行取代。
-            _controllerStatus.Visible = _controllerNoticeActive;
-            return;
-        }
-        _controllerNoticeActive = false;
-        _controllerStatus.Visible = true;
-        var handoff = status.HandoffReason is not null
-            ? " · 展演未交接（回退内置 FSM）"
-            : status.Handoff is not null ? $" · {status.Handoff}" : "";
-        _controllerStatus.Text = $"策略  我方 {ControllerStatusLine(status.UsController)}"
-            + $"  /  对手 {ControllerStatusLine(status.ThemController)}{handoff}";
-        // 进程退出/启动失败/未交接/预检告警都算红：HUD 必须响亮看到外部控制器已不可用。
-        var usUnavailable = status.UsController.Configured && !status.UsController.Running;
-        var hasFault = status.DriverFault is not null || status.HandoffReason is not null
-            || status.UsController.Faults > 0 || status.ThemController.Faults > 0 || usUnavailable;
-        _controllerStatus.AddThemeColorOverride("font_color", hasFault ? AccentRed : AccentGreen);
-    }
-
-    private static string ControllerStatusLine(DesktopControllerStatus controller)
-    {
-        if (controller.Mode == ControllerModes.BuiltIn)
-        {
-            return "内置 FSM";
-        }
-        if (controller.Mode == ControllerModes.Mbri)
-        {
-            return "内置 MBri";
-        }
-        if (controller.Faults > 0)
-        {
-            return $"外部·故障 {controller.Faults}（{controller.LastFault}）";
-        }
-        if (!controller.Running)
-        {
-            // LastFault 非空 = 启动中/启动失败/未交接原因；空 = 进程已退出（Manual 停车）。
-            return controller.LastFault.Length > 0 ? $"外部·{controller.LastFault}" : "外部·已退出 → 停车";
-        }
-        return "外部·在线";
-    }
-
-    /// <summary>顶栏: 布局编辑模式的选择/数值检视 + 操作按钮 (Main 在编辑器激活时刷新)。</summary>
-    private void BuildEditorBar()
-    {
-        _editorBar = MakeCard(new Vector2(620, 152), AccentYellow);
-        SetAnchoredRect(_editorBar, 0, 0, 1, 0, 12, 12, -12, 176);
-        AddChild(_editorBar);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 5);
-        _editorBar.AddChild(vbox);
-
-        _editorInfo = AddLabel(vbox, "LAYOUT EDITOR  /  未选择对象", 14, TextPrimary);
-        _editorInfo.ClipText = true;
-
-        _editorStatus = AddLabel(vbox, "拖动选择对象 · [ ] 旋转场地 · B 加能量块 · K 切增益/减益 · Del 删块", 12, AccentYellow);
-        _editorStatus.ClipText = true;
-
-        var hbox = new HBoxContainer();
-        hbox.AddThemeConstantOverride("separation", 5);
-        hbox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        vbox.AddChild(hbox);
-        _editorApply = AddEditorButton(hbox, "应用布局\n(Enter)", AccentGreen);
-        AddEditorButton(hbox, "撤销\nCtrl+Z", TextPrimary);
-        AddEditorButton(hbox, "重做\nCtrl+Y", TextPrimary);
-        AddEditorButton(hbox, "恢复官方", TextPrimary);
-        AddEditorButton(hbox, "打开场景", TextPrimary);
-        AddEditorButton(hbox, "另存为", TextPrimary);
-        AddEditorButton(hbox, "退出编辑\n(E)", AccentRed);
-        _editorBar.Visible = false;
-    }
-
-    private static Button AddEditorButton(HBoxContainer parent, string text, Color accent)
-    {
-        var button = new Button
-        {
-            Text = text,
-            CustomMinimumSize = new Vector2(78, 42),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            FocusMode = FocusModeEnum.None,
-            TooltipText = text.Replace("\n", " "),
-        };
-        ApplyButtonTheme(button, accent);
-        parent.AddChild(button);
-        return button;
+        if (_primaryActionButton is not null) _primaryActionButton.Pressed += onPrimaryToggle;
+        if (_resetButton is not null) _resetButton.Pressed += onReset;
+        if (_restartUsButton is not null) _restartUsButton.Pressed += onRestartUs;
+        if (_restartThemButton is not null) _restartThemButton.Pressed += onRestartThem;
+        if (_cameraChipButton is not null) _cameraChipButton.Pressed += onCycleCamera;
+        if (_editorButton is not null) _editorButton.Pressed += onToggleEditor;
+        if (_openReplayButton is not null) _openReplayButton.Pressed += onOpenReplay;
     }
 
     /// <summary>Wires editor-bar buttons to shell callbacks (called once by Main after Bind).</summary>
     public void ConfigureEditor(Action onApply, Action onUndo, Action onRedo, Action onRestore,
         Action onOpen, Action onSave, Action onClose)
     {
-        var buttons = new List<Button>();
-        CollectButtons(_editorBar!, buttons);
-        // 顺序与 BuildEditorBar 添加顺序一致: 应用/撤销/重做/恢复/打开/另存/退出。
-        var handlers = new Action[] { onApply, onUndo, onRedo, onRestore, onOpen, onSave, onClose };
-        for (var i = 0; i < buttons.Count && i < handlers.Length; i++)
-        {
-            var handler = handlers[i];
-            buttons[i].Pressed += () => handler();
-        }
+        if (_editorApplyBtn is not null) _editorApplyBtn.Pressed += onApply;
+        if (_editorUndoBtn is not null) _editorUndoBtn.Pressed += onUndo;
+        if (_editorRedoBtn is not null) _editorRedoBtn.Pressed += onRedo;
+        if (_editorRestoreBtn is not null) _editorRestoreBtn.Pressed += onRestore;
+        if (_editorOpenBtn is not null) _editorOpenBtn.Pressed += onOpen;
+        if (_editorSaveBtn is not null) _editorSaveBtn.Pressed += onSave;
+        if (_editorCloseBtn is not null) _editorCloseBtn.Pressed += onClose;
     }
 
-    private static void CollectButtons(Node parent, List<Button> result)
+    /// <summary>Wires editor bottom context-pill buttons (blocks/snap/rotation) to LayoutEditor actions.</summary>
+    public void ConfigureEditorContext(
+        Action onAddBlock,
+        Action onToggleBlockKind,
+        Action onRemoveBlock,
+        Action onToggleSnap,
+        Action onRotateCcw,
+        Action onRotateCw)
     {
-        foreach (var child in parent.GetChildren())
-        {
-            if (child is Button button)
-            {
-                result.Add(button);
-            }
-            else
-            {
-                CollectButtons(child, result);
-            }
-        }
-    }
-
-    /// <summary>Refreshes editor-bar content; hidden when not editing.</summary>
-    public void UpdateEditor(bool active, string selected, string inspector, string status, bool canApply)
-    {
-        _editorActive = active;
-        if (_editorBar is null)
-        {
-            return;
-        }
-
-        _editorBar.Visible = active;
-        _status!.Visible = !active;
-        _events!.Visible = !active;
-        _help!.Visible = !active;
-        if (!active)
-        {
-            return;
-        }
-
-        if (_editorInfo is not null)
-        {
-            _editorInfo.Text = $"LAYOUT EDITOR  /  选中: {selected} · {inspector}";
-        }
-        if (_editorStatus is not null)
-        {
-            _editorStatus.Text = string.IsNullOrEmpty(status)
-                ? "拖动选择对象 · [ ] 旋转场地 · S 吸附 · ←→↑↓ 微调"
-                : status;
-            _editorStatus.AddThemeColorOverride("font_color", canApply ? AccentGreen : AccentYellow);
-        }
-        if (_editorApply is not null)
-        {
-            _editorApply.Disabled = !canApply;
-            _editorApply.Text = canApply ? "应用布局\n(Enter)" : "应用布局\n(不可用)";
-        }
-    }
-
-    private void BuildReplayBar()
-    {
-        _replayBar = MakeCard(new Vector2(0, 66), AccentBlue);
-        SetAnchoredRect(_replayBar, 0, 1, 1, 1, 12, -76, -12, -10);
-        AddChild(_replayBar);
-
-        var hbox = new HBoxContainer();
-        hbox.AddThemeConstantOverride("separation", 6);
-        hbox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        _replayBar.AddChild(hbox);
-
-        var meta = new VBoxContainer
-        {
-            CustomMinimumSize = new Vector2(108, 0),
-            SizeFlagsVertical = SizeFlags.ShrinkCenter,
-        };
-        meta.AddThemeConstantOverride("separation", 1);
-        hbox.AddChild(meta);
-        AddLabel(meta, "REPLAY CONTROL  /  回放", 10, AccentBlue);
-        _replayTick = AddLabel(meta, "tick -- / --", 12, TextPrimary);
-
-        AddReplayButton(hbox, "⏮", "replay_seek_start", "首帧 (Home)");
-        AddReplayButton(hbox, "◀", "replay_step_back", "上一步 (←)");
-        _playButton = AddReplayButton(hbox, "▶", "replay_toggle", "播放/暂停 (Space)");
-        AddReplayButton(hbox, "▶", "replay_step_fwd", "下一步 (→)");
-        AddReplayButton(hbox, "⏭", "replay_seek_end", "末帧 (End)");
-
-        _timeline = new HSlider
-        {
-            CustomMinimumSize = new Vector2(220, 22),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            TooltipText = "拖动时间轴跳转",
-        };
-        _timeline.AddThemeColorOverride("font_color", AccentBlue);
-        hbox.AddChild(_timeline);
-        _replayBar.Visible = false;
-    }
-
-    private Button AddReplayButton(HBoxContainer parent, string text, string action, string tooltip)
-    {
-        var button = new Button
-        {
-            Text = text,
-            CustomMinimumSize = new Vector2(42, 38),
-            FocusMode = FocusModeEnum.None,
-            TooltipText = tooltip,
-        };
-        ApplyButtonTheme(button, AccentBlue);
-        button.Pressed += () => Input.ParseInputEvent(NewActionEvent(action));
-        parent.AddChild(button);
-        return button;
-    }
-
-    private static InputEventAction NewActionEvent(string action)
-    {
-        var evt = new InputEventAction { Action = action, Pressed = true };
-        return evt;
-    }
-
-    private static PanelContainer MakeCard(Vector2 minimumSize, Color accent)
-    {
-        var panel = new PanelContainer
-        {
-            CustomMinimumSize = minimumSize,
-            MouseFilter = MouseFilterEnum.Ignore,
-        };
-        panel.AddThemeStyleboxOverride("panel", MakeCardStyle(accent));
-        return panel;
-    }
-
-    private static StyleBoxFlat MakeCardStyle(Color accent)
-    {
-        var style = new StyleBoxFlat
-        {
-            BgColor = CardColor,
-            BorderColor = new Color(accent, 0.82f),
-            ShadowColor = new Color(0, 0, 0, 0.34f),
-            ShadowSize = 10,
-            ShadowOffset = new Vector2(0, 4),
-            CornerRadiusTopLeft = 8,
-            CornerRadiusTopRight = 8,
-            CornerRadiusBottomLeft = 8,
-            CornerRadiusBottomRight = 8,
-            ContentMarginLeft = 12,
-            ContentMarginTop = 10,
-            ContentMarginRight = 12,
-            ContentMarginBottom = 10,
-        };
-        style.SetBorderWidthAll(1);
-        style.BorderWidthTop = 2;
-        return style;
-    }
-
-    private static Label AddLabel(Container parent, string text, int fontSize, Color color,
-        Vector2? minimumSize = null)
-    {
-        var label = new Label
-        {
-            Text = text,
-            CustomMinimumSize = minimumSize ?? Vector2.Zero,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            VerticalAlignment = VerticalAlignment.Center,
-            MouseFilter = MouseFilterEnum.Ignore,
-            ClipText = true,
-        };
-        label.AddThemeFontSizeOverride("font_size", fontSize);
-        label.AddThemeColorOverride("font_color", color);
-        parent.AddChild(label);
-        return label;
-    }
-
-    private static Label AddTeamCard(HBoxContainer parent, string title, Color accent)
-    {
-        var panel = new PanelContainer
-        {
-            CustomMinimumSize = new Vector2(0, 48),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            MouseFilter = MouseFilterEnum.Ignore,
-        };
-        panel.AddThemeStyleboxOverride("panel", MakeTeamStyle(accent));
-        parent.AddChild(panel);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 1);
-        panel.AddChild(vbox);
-        AddLabel(vbox, title, 10, accent);
-        return AddLabel(vbox, "未知", 12, TextPrimary);
-    }
-
-    private static StyleBoxFlat MakeTeamStyle(Color accent)
-    {
-        var style = MakeCardStyle(accent);
-        style.BgColor = CardColorRaised;
-        style.ContentMarginLeft = 8;
-        style.ContentMarginTop = 6;
-        style.ContentMarginRight = 8;
-        style.ContentMarginBottom = 6;
-        return style;
-    }
-
-    private static void ApplyButtonTheme(Button button, Color accent)
-    {
-        button.AddThemeColorOverride("font_color", TextPrimary);
-        button.AddThemeColorOverride("font_hover_color", accent);
-        button.AddThemeColorOverride("font_pressed_color", accent);
-        button.AddThemeColorOverride("font_disabled_color", new Color(TextSecondary, 0.55f));
-        button.AddThemeStyleboxOverride("normal", MakeButtonStyle(CardColorRaised, CardBorder));
-        button.AddThemeStyleboxOverride("hover", MakeButtonStyle(new Color(0.13f, 0.20f, 0.30f, 0.90f), accent));
-        button.AddThemeStyleboxOverride("pressed", MakeButtonStyle(new Color(0.16f, 0.24f, 0.35f, 0.95f), accent));
-        button.AddThemeStyleboxOverride("disabled", MakeButtonStyle(new Color(0.045f, 0.055f, 0.075f, 0.76f), CardBorder));
-    }
-
-    private static StyleBoxFlat MakeButtonStyle(Color background, Color border)
-    {
-        var style = new StyleBoxFlat
-        {
-            BgColor = background,
-            BorderColor = new Color(border, 0.8f),
-            CornerRadiusTopLeft = 5,
-            CornerRadiusTopRight = 5,
-            CornerRadiusBottomLeft = 5,
-            CornerRadiusBottomRight = 5,
-            ContentMarginLeft = 6,
-            ContentMarginTop = 4,
-            ContentMarginRight = 6,
-            ContentMarginBottom = 4,
-        };
-        style.SetBorderWidthAll(1);
-        return style;
-    }
-
-    private static void SetAnchoredRect(Control control, float anchorLeft, float anchorTop,
-        float anchorRight, float anchorBottom, float offsetLeft, float offsetTop,
-        float offsetRight, float offsetBottom)
-    {
-        control.AnchorLeft = anchorLeft;
-        control.AnchorTop = anchorTop;
-        control.AnchorRight = anchorRight;
-        control.AnchorBottom = anchorBottom;
-        control.OffsetLeft = offsetLeft;
-        control.OffsetTop = offsetTop;
-        control.OffsetRight = offsetRight;
-        control.OffsetBottom = offsetBottom;
-    }
-
-    private void PositionEventCard(bool replayVisible)
-    {
-        if (_events is null)
-        {
-            return;
-        }
-
-        // The card has a 154px minimum height. Lift its top edge when the
-        // replay bar is present so the two bottom-anchored panels never overlap.
-        var topOffset = replayVisible ? -246 : -178;
-        SetAnchoredRect(_events, 0, 1, 0, 1, 16, topOffset, 472, -86);
-    }
-
-    /// <summary>
-    /// Shows a transient message on the status card's bottom line. Used when a
-    /// shortcut is rejected (e.g. pressing E while the match is already running),
-    /// so the reason is visible in the window instead of only in the log file.
-    /// Display-only: it changes no rule, phase or engine state.
-    /// </summary>
-    public void ShowNotice(string text, double seconds = 5.0)
-    {
-        _notice = text;
-        _noticeUntilMs = Time.GetTicksMsec() + (ulong)(Math.Max(0.1, seconds) * 1000.0);
-        _noticeSeq++;
-    }
-
-    /// <summary>Refreshes all HUD content from the latest render frame + shell state.</summary>
-    public void UpdateFrame(RenderFrame frame, SessionMode mode, long replayTick, long replayTotal,
-        bool replayPlaying, CameraMode camera, float cameraYawDeg = 0f)
-    {
-        var hud = frame.Hud;
-        // 同一快照被连续呈现多帧 (60fps 渲染 vs 50Hz 仿真): 内容不变则跳过重建。
-        var yawKey = (int)MathF.Round(cameraYawDeg);
-        if (_notice is not null && Time.GetTicksMsec() >= _noticeUntilMs)
-        {
-            _notice = null;
-            _noticeSeq++; // 过期也要重绘一次, 把底行还给常规状态文本
-        }
-        if (hud.Tick == _lastTick && mode == _lastMode && replayTick == _lastReplayTick
-            && replayPlaying == _lastPlaying && camera == _lastCamera && yawKey == _lastYaw
-            && _noticeSeq == _lastNoticeSeq)
-        {
-            return;
-        }
-        (_lastTick, _lastMode, _lastReplayTick, _lastPlaying, _lastCamera, _lastYaw, _lastNoticeSeq) =
-            (hud.Tick, mode, replayTick, replayPlaying, camera, yawKey, _noticeSeq);
-
-        var phaseName = hud.Done ? "比赛结束"
-            : hud.Paused ? "暂停"
-            : hud.Phase == MatchPhase.Prep ? "发令准备"
-            : hud.Phase == MatchPhase.Run ? "进行中" : "其他";
-        var phaseColor = hud.Done ? AccentRed : hud.Paused ? AccentYellow : AccentGreen;
-        var us = frame.Us;
-        var them = frame.Them;
-
-        _statusMode!.Text = $"WUSHU RING  /  {(mode == SessionMode.Replay ? "REPLAY" : "LIVE")}  ·  {MatchEngine.CoreVersion}";
-        _statusPhase!.Text = phaseName;
-        _statusPhase.AddThemeColorOverride("font_color", phaseColor);
-        _statusTimer!.Text = $"{hud.Timer:0.0} s";
-        _statusScore!.Text = $"{hud.ScoreUs:0.#}  :  {hud.ScoreThem:0.#}";
-        _statusPenalty!.Text = $"重启判罚  我方 {hud.RestartPenaltyUs:0.#}  /  对手 {hud.RestartPenaltyThem:0.#}";
-        _statusBreakdown!.Text = $"明细  我方 {BreakdownLine(hud.BreakdownUs)}  /  对手 {BreakdownLine(hud.BreakdownThem)}";
-        _statusEnd!.Text = _notice
-            ?? (hud.Done
-                ? $"终局 · {WinnerText(hud)} · {hud.DoneReason}"
-                : hud.ScoreClockPhase is not null
-                    ? ScoreClockText(hud)
-                    : hud.Paused ? "比赛暂停 · 等待裁判指令" : "裁判台在线 · 状态同步中");
-        _statusEnd.AddThemeColorOverride("font_color", _notice is not null
-            ? AccentYellow
-            : hud.Done ? AccentRed : hud.ScoreClockPhase is not null ? AccentYellow : phaseColor);
-
-        _usStatus!.Text = $"{StateChip(us, "我")}\n{us.Action ?? "待命"}";
-        _themStatus!.Text = $"{StateChip(them, "对")}\n{them.Action ?? "待命"}";
-
-        _eventsBody!.Text = hud.RecentEvents.Count > 0
-            ? string.Join("\n", hud.RecentEvents.Select(EventLine))
-            : "(暂无事件)";
-
-        var azimuth = MathF.Abs(cameraYawDeg) >= 1f ? $" · 方位 {NormalizedAzimuth(cameraYawDeg):0}°" : "";
-        _helpBody!.Text =
-            $"镜头  {CameraName(camera)}{azimuth}  (C 切换)"
-            + (_editorActive
-                ? "\n编辑模式: 拖动选择/移动对象"
-                : mode == SessionMode.Replay
-                    ? ""
-                    : "\nEnter 发令 · P 暂停/继续")
-            + (_editorActive
-                ? ""
-                : mode == SessionMode.Replay
-                    ? "\nR/T 仅实况有效"
-                    : "\nR 我方重启 · T 对手重启 (+3, 仅实况)")
-            + (_editorActive ? "\nE 退出编辑" : "\nF5 重置同 seed · L 打开回放")
-            + (_editorActive || mode == SessionMode.Replay ? "" : "\nE 进入布局编辑")
-            + (mode == SessionMode.Replay && !_editorActive
-                ? "\n空格 播放/暂停 · ←→ 单步 · Home/End 首尾"
-                : "")
-            + (_editorActive ? "" : "\nF10 打开设置");
-
-        if (_replayBar is not null)
-        {
-            var replayVisible = mode == SessionMode.Replay && !_editorActive;
-            _replayBar.Visible = replayVisible;
-            PositionEventCard(replayVisible);
-        }
-        if (_playButton is not null)
-        {
-            _playButton.Text = replayPlaying ? "⏸" : "▶";
-        }
-        if (_replayTick is not null)
-        {
-            _replayTick.Text = replayTotal > 0 ? $"tick {replayTick}/{replayTotal}" : "tick -- / --";
-        }
-        if (_timeline is not null && replayTotal > 1)
-        {
-            _timeline.MaxValue = replayTotal - 1;
-            SyncSlider(replayTick - 1);
-        }
+        if (_editorAddBlockBtn is not null) _editorAddBlockBtn.Pressed += onAddBlock;
+        if (_editorToggleKindBtn is not null) _editorToggleKindBtn.Pressed += onToggleBlockKind;
+        if (_editorRemoveBlockBtn is not null) _editorRemoveBlockBtn.Pressed += onRemoveBlock;
+        if (_editorSnapBtn is not null) _editorSnapBtn.Pressed += onToggleSnap;
+        if (_editorRotateCcwBtn is not null) _editorRotateCcwBtn.Pressed += onRotateCcw;
+        if (_editorRotateCwBtn is not null) _editorRotateCwBtn.Pressed += onRotateCw;
     }
 
     /// <summary>Connects the timeline slider to a seek callback (main thread hook).</summary>
@@ -725,10 +965,373 @@ public partial class HudPanel : Control
         };
     }
 
+    // ---------- 通知与状态刷新 ----------
+
+    /// <summary>
+    /// Surfaces a settings-panel preflight outcome on the existing controller
+    /// status line. Presentation only; the next driver status update naturally
+    /// replaces it once a match starts.
+    /// </summary>
+    public void ShowPreflightNotice(string role, bool ok, string message)
+    {
+        var roleLabel = role == RoleNames.Us ? "我方" : "对手";
+        ShowNotice($"预检 {roleLabel} {(ok ? "通过" : "失败")} · {message}", ok);
+    }
+
+    /// <summary>
+    /// 壳层级提示 (设置保存/视觉源装配/驱动): 与预检共用同一条状态框，下一场开赛后
+    /// 由 driver 状态自然覆盖。只做呈现，不参与任何仿真状态。
+    /// </summary>
+    public void ShowNotice(string message, bool ok)
+    {
+        if (_controllerStatus is null || _controllerStatusBox is null)
+        {
+            return;
+        }
+        _controllerNoticeActive = true;
+        _controllerStatusBox.Visible = true;
+        _controllerStatus.Text = message;
+        var accent = ok ? UiTheme.AccentGreen : UiTheme.AccentRed;
+        _controllerStatus.AddThemeColorOverride("font_color", accent);
+        _controllerStatusBox.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceInset, UiTheme.RadiusControl, 8, 5));
+    }
+
+    /// <summary>
+    /// Shows a transient message on the top scoreboard notice strip (e.g. rejected shortcut),
+    /// so the reason is visible in windowed runs without altering simulation state.
+    /// </summary>
+    public void ShowNotice(string text, double seconds = 5.0)
+    {
+        _notice = text;
+        _noticeUntilMs = Time.GetTicksMsec() + (ulong)(Math.Max(0.1, seconds) * 1000.0);
+        _noticeSeq++;
+    }
+
+    /// <summary>当前装配的控制器来源；装配变化时由 Main 刷新，warning=true 标红告警。</summary>
+    public void UpdateControllerSources(string usSource, string themSource, bool warning)
+    {
+        if (_controllerSource is null)
+        {
+            return;
+        }
+        var text = $"控制器  我方 {usSource}  ·  对手 {themSource}";
+        if (_controllerSource.Text == text && _controllerSourceWarning == warning)
+        {
+            return;
+        }
+        _controllerSourceWarning = warning;
+        _controllerSource.Text = text;
+        _controllerSource.AddThemeColorOverride("font_color", warning ? UiTheme.AccentRed : UiTheme.AccentGreen);
+    }
+
+    /// <summary>Shows external-controller lifecycle/fault status without touching match rules.</summary>
+    public void UpdateControllerStatus(DesktopLiveStatus? status)
+    {
+        if (_controllerStatus is null || _controllerStatusBox is null)
+        {
+            return;
+        }
+        if (status is null || (!status.UsController.Configured && !status.ThemController.Configured))
+        {
+            _controllerStatusBox.Visible = _controllerNoticeActive;
+            return;
+        }
+        _controllerNoticeActive = false;
+        _controllerStatusBox.Visible = true;
+        var handoff = status.HandoffReason is not null
+            ? " · 展演未交接（回退内置 FSM）"
+            : status.Handoff is not null ? $" · {status.Handoff}" : "";
+        _controllerStatus.Text = $"策略  我方 {ControllerStatusLine(status.UsController)}"
+            + $" · 对手 {ControllerStatusLine(status.ThemController)}{handoff}";
+        var usUnavailable = status.UsController.Configured && !status.UsController.Running;
+        var hasFault = status.DriverFault is not null || status.HandoffReason is not null
+            || status.UsController.Faults > 0 || status.ThemController.Faults > 0 || usUnavailable;
+        var accent = hasFault ? UiTheme.AccentRed : UiTheme.AccentGreen;
+        _controllerStatus.AddThemeColorOverride("font_color", accent);
+        _controllerStatusBox.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceInset, UiTheme.RadiusControl, 8, 5));
+    }
+
+    /// <summary>Refreshes editor-bar and context-pill content; hidden when not editing.</summary>
+    public void UpdateEditor(bool active, string selected, string inspector, string status, bool canApply,
+        bool hasSelectedBlock = false, bool snapEnabled = true)
+    {
+        _editorActive = active;
+        SyncModeVisibility();
+        if (!active)
+        {
+            return;
+        }
+
+        if (_editorSelectedLabel is not null)
+        {
+            _editorSelectedLabel.Text = $"选中: {selected}";
+        }
+        if (_editorPoseLabel is not null)
+        {
+            // 底部浮动工具胶囊已常驻显示"吸附: 开/关 S"，顶栏只展示紧凑坐标避免 1.4× 贴边
+            // (不改动 LayoutEditor.InspectorLine 本体，确保 --edit-smoke 断言不变)。
+            var compactPose = inspector
+                .Replace("位姿 ", "", StringComparison.Ordinal)
+                .Replace(" 吸附=开", "", StringComparison.Ordinal)
+                .Replace(" 吸附=关", "", StringComparison.Ordinal);
+            _editorPoseLabel.Text = compactPose;
+        }
+        if (_editorStatusLabel is not null)
+        {
+            _editorStatusLabel.Text = string.IsNullOrEmpty(status)
+                ? "拖动移动所选对象 · 方向键微调 0.05m"
+                : status;
+            _editorStatusLabel.AddThemeColorOverride("font_color", canApply ? UiTheme.AccentGreen : UiTheme.AccentAmber);
+        }
+        if (_editorApplyBtn is not null)
+        {
+            _editorApplyBtn.Disabled = !canApply;
+            _editorApplyBtn.Text = canApply ? "应用 Enter" : "不可应用";
+        }
+        if (_editorToggleKindBtn is not null)
+        {
+            _editorToggleKindBtn.Disabled = !hasSelectedBlock;
+        }
+        if (_editorRemoveBlockBtn is not null)
+        {
+            _editorRemoveBlockBtn.Disabled = !hasSelectedBlock;
+        }
+        if (_editorSnapBtn is not null)
+        {
+            var snapText = snapEnabled ? "吸附: 开  S" : "吸附: 关  S";
+            if (_editorSnapBtn.Text != snapText)
+            {
+                _editorSnapBtn.Text = snapText;
+                UiTheme.StyleButton(_editorSnapBtn, UiButtonVariant.ToggleChip, UiTheme.AccentBlue, active: snapEnabled, padX: 10, padY: 4);
+            }
+        }
+    }
+
+    /// <summary>Refreshes all HUD content from the latest render frame + shell state.</summary>
+    public void UpdateFrame(RenderFrame frame, SessionMode mode, long replayTick, long replayTotal,
+        bool replayPlaying, CameraMode camera, float cameraYawDeg = 0f)
+    {
+        var hud = frame.Hud;
+        var yawKey = (int)MathF.Round(cameraYawDeg);
+        if (_notice is not null && Time.GetTicksMsec() >= _noticeUntilMs)
+        {
+            _notice = null;
+            _noticeSeq++;
+        }
+        if (hud.Tick == _lastTick && mode == _lastMode && replayTick == _lastReplayTick
+            && replayPlaying == _lastPlaying && camera == _lastCamera && yawKey == _lastYaw
+            && _noticeSeq == _lastNoticeSeq)
+        {
+            return;
+        }
+        (_lastTick, _lastMode, _lastReplayTick, _lastPlaying, _lastCamera, _lastYaw, _lastNoticeSeq) =
+            (hud.Tick, mode, replayTick, replayPlaying, camera, yawKey, _noticeSeq);
+
+        // 1. 顶部赛况条
+        var phaseName = hud.Done ? "已结束"
+            : hud.Paused ? "暂停中"
+            : hud.Phase == MatchPhase.Prep ? "发令准备"
+            : hud.Phase == MatchPhase.Run ? "进行中" : "其他";
+        var phaseColor = hud.Done ? UiTheme.AccentRed
+            : hud.Paused ? UiTheme.AccentAmber
+            : hud.Phase == MatchPhase.Prep ? UiTheme.AccentBlue : UiTheme.AccentGreen;
+
+        _modeTag!.Text = $"{(mode == SessionMode.Replay ? "REPLAY" : "LIVE")} · {MatchEngine.CoreVersion}";
+        UiTheme.UpdateBadge(_phasePill!, _phaseLabel!, phaseName, phaseColor);
+
+        _scoreUsLabel!.Text = $"{hud.ScoreUs:0.#}";
+        _scoreThemLabel!.Text = $"{hud.ScoreThem:0.#}";
+        _timerLabel!.Text = $"{hud.Timer:0.0} s";
+        _timerLabel.AddThemeColorOverride("font_color",
+            hud.Timer <= 10.0 && !hud.Done && hud.Phase == MatchPhase.Run ? UiTheme.AccentRed : UiTheme.AccentAmber);
+
+        var noticeText = _notice
+            ?? (hud.Done
+                ? $"终局 · {WinnerText(hud)} · {hud.DoneReason}"
+                : hud.ScoreClockPhase is not null
+                    ? ScoreClockText(hud)
+                    : hud.Paused ? "比赛已暂停 · 点击继续或按 P 恢复" : null);
+        var hasNotice = !string.IsNullOrEmpty(noticeText);
+        _noticeDivider!.Visible = hasNotice;
+        _noticeLine!.Visible = hasNotice;
+        if (hasNotice)
+        {
+            _noticeLine.Text = noticeText!;
+            _noticeLine.AddThemeColorOverride("font_color", _notice is not null
+                ? UiTheme.AccentAmber
+                : hud.Done ? UiTheme.AccentRed : UiTheme.AccentAmber);
+        }
+
+        // 2. 左上双车遥测与计分明细
+        var us = frame.Us;
+        var them = frame.Them;
+        UiTheme.UpdateBadge(_usStateBadgePill!, _usStateBadgeText!, ShortState(us.State), UiTheme.AccentBlue);
+        _usActionLabel!.Text = us.Action ?? "待命";
+        UiTheme.UpdateBadge(_themStateBadgePill!, _themStateBadgeText!, ShortState(them.State), UiTheme.AccentRed);
+        _themActionLabel!.Text = them.Action ?? "待命";
+        _penaltyLabel!.Text = $"重启判罚  蓝 {hud.RestartPenaltyUs:0.#} · 红 {hud.RestartPenaltyThem:0.#}";
+        _breakdownLabel!.Text = $"得分明细  蓝 {BreakdownLine(hud.BreakdownUs)} · 红 {BreakdownLine(hud.BreakdownThem)}";
+
+        // 3. 右上操作台按钮状态联动
+        var azimuth = MathF.Abs(cameraYawDeg) >= 1f ? $" {NormalizedAzimuth(cameraYawDeg):0}°" : "";
+        _cameraChipButton!.Text = $"镜头: {CameraName(camera)}{azimuth}  C";
+
+        var isLive = mode == SessionMode.Live;
+        var isLiveActive = isLive && hud.Phase == MatchPhase.Run && !hud.Done;
+        var isLivePrep = isLive && hud.Phase == MatchPhase.Prep && !hud.Done;
+
+        UpdatePrimaryActionButton(isLive, isLivePrep, isLiveActive, hud.Paused, hud.Done);
+        _restartUsButton!.Disabled = !isLiveActive;
+        _restartThemButton!.Disabled = !isLiveActive;
+        _editorButton!.Disabled = !isLivePrep;
+        _openReplayButton!.Disabled = _editorActive;
+
+        // 4. 左下事件流 (保留智能底部跟随)
+        _eventsCountLabel!.Text = $"{hud.RecentEvents.Count} 条";
+        var eventsText = hud.RecentEvents.Count > 0
+            ? string.Join("\n", hud.RecentEvents.Select(EventLine))
+            : "(暂无事件)";
+        if (_eventsBody!.Text != eventsText)
+        {
+            var scroll = _eventsBody.GetVScrollBar();
+            var atBottom = _eventsBody.Text.Length == 0 || scroll.MaxValue <= scroll.Page
+                || scroll.Value >= scroll.MaxValue - scroll.Page - 1;
+            _eventsBody.ScrollFollowing = atBottom;
+            _eventsBody.Text = eventsText;
+        }
+
+        // 5. 底部回放条
+        SyncModeVisibility();
+        if (_playButton is not null)
+        {
+            _playButton.Text = replayPlaying ? "❚❚ 暂停" : "▶ 播放";
+        }
+        if (_replayTick is not null)
+        {
+            _replayTick.Text = replayTotal > 0 ? $"tick {replayTick}/{replayTotal}" : "tick -- / --";
+        }
+        if (_timeline is not null && replayTotal > 1)
+        {
+            _timeline.MaxValue = replayTotal - 1;
+            SyncSlider(replayTick - 1);
+        }
+    }
+
+    private void UpdatePrimaryActionButton(bool isLive, bool isLivePrep, bool isLiveActive, bool paused, bool done)
+    {
+        if (_primaryActionButton is null)
+        {
+            return;
+        }
+        string key;
+        string text;
+        bool disabled;
+        Color accent;
+        if (!isLive)
+        {
+            key = "replay";
+            text = "回放模式 · 使用底部控制条";
+            disabled = true;
+            accent = UiTheme.AccentBlue;
+        }
+        else if (done)
+        {
+            key = "done";
+            text = "比赛已结束 · 按 F5 重置";
+            disabled = true;
+            accent = UiTheme.AccentRed;
+        }
+        else if (isLivePrep)
+        {
+            key = "prep";
+            text = "▶  发令开赛   Enter";
+            disabled = false;
+            accent = UiTheme.AccentGreen;
+        }
+        else if (paused)
+        {
+            key = "paused";
+            text = "▶  继续比赛   P";
+            disabled = false;
+            accent = UiTheme.AccentGreen;
+        }
+        else if (isLiveActive)
+        {
+            key = "running";
+            text = "❚❚  暂停比赛   P";
+            disabled = false;
+            accent = UiTheme.AccentAmber;
+        }
+        else
+        {
+            key = "other";
+            text = "等待状态同步";
+            disabled = true;
+            accent = UiTheme.AccentBlue;
+        }
+
+        _primaryActionButton.Text = text;
+        _primaryActionButton.Disabled = disabled;
+        if (_primaryButtonStyleKey != key)
+        {
+            _primaryButtonStyleKey = key;
+            UiTheme.StyleButton(_primaryActionButton,
+                disabled ? UiButtonVariant.Secondary : UiButtonVariant.Primary,
+                accent, padX: 10, padY: 6);
+        }
+    }
+
+    // ---------- 通用构建与格式化 ----------
+
+    private static PanelContainer MakeFloatingCard(Vector2 minimumSize, Color? accentTop, int padX, int padY)
+    {
+        var panel = new PanelContainer
+        {
+            CustomMinimumSize = minimumSize,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        panel.AddThemeStyleboxOverride("panel", UiTheme.MakeCardStyle(UiTheme.SurfaceBase, accentTop, UiTheme.RadiusCard, padX, padY));
+        return panel;
+    }
+
+    private static Button MakeActionButton(
+        string text,
+        UiButtonVariant variant,
+        Color accent,
+        Vector2 minimumSize,
+        int padX = 10,
+        int padY = 5,
+        bool active = false)
+    {
+        var button = new Button
+        {
+            Text = text,
+            CustomMinimumSize = minimumSize,
+            FocusMode = FocusModeEnum.None,
+        };
+        UiTheme.StyleButton(button, variant, accent, active, padX, padY);
+        return button;
+    }
+
+    private static void SetAnchoredRect(Control control, float anchorLeft, float anchorTop,
+        float anchorRight, float anchorBottom, float offsetLeft, float offsetTop,
+        float offsetRight, float offsetBottom)
+    {
+        control.AnchorLeft = anchorLeft;
+        control.AnchorTop = anchorTop;
+        control.AnchorRight = anchorRight;
+        control.AnchorBottom = anchorBottom;
+        control.OffsetLeft = offsetLeft;
+        control.OffsetTop = offsetTop;
+        control.OffsetRight = offsetRight;
+        control.OffsetBottom = offsetBottom;
+    }
+
     private bool _syncingSlider;
     private long _sliderTick = -1;
 
-    // UpdateFrame 脏标记: 同一快照 + 同机位状态不重建文本 (60fps 渲染 vs 50Hz 仿真)。
     private long _lastTick = -1;
     private SessionMode _lastMode;
     private long _lastReplayTick = -1;
@@ -748,12 +1351,36 @@ public partial class HudPanel : Control
         _syncingSlider = false;
     }
 
+    private static string ControllerStatusLine(DesktopControllerStatus controller)
+    {
+        if (controller.Mode == ControllerModes.BuiltIn)
+        {
+            return "内置 FSM";
+        }
+        if (controller.Mode == ControllerModes.Mbri)
+        {
+            return "内置 MBri";
+        }
+        if (controller.Faults > 0)
+        {
+            return $"外部·故障 {controller.Faults}（{controller.LastFault}）";
+        }
+        if (!controller.Running)
+        {
+            return controller.LastFault.Length > 0 ? $"外部·{controller.LastFault}" : "外部·已退出 → 停车";
+        }
+        return "外部·在线";
+    }
+
     private static string CameraName(CameraMode mode) => mode switch
     {
         CameraMode.Overview => "概览",
         CameraMode.Follow => "跟随",
         _ => "俯视",
     };
+
+    private static string ShortState(string? state)
+        => string.IsNullOrWhiteSpace(state) ? "UNKNOWN" : state;
 
     private static readonly (string Key, string Name)[] BreakdownOrder =
     [
@@ -788,10 +1415,10 @@ public partial class HudPanel : Control
     /// <summary>Score-clock hint: the side ON stage gains +1 every 10s while the other is off.</summary>
     private static string ScoreClockText(HudState hud)
     {
-        var onStage = hud.ScoreClockPhase == "us_only" ? "我方" : "对手";
-        var offStage = hud.ScoreClockPhase == "us_only" ? "对手" : "我方";
+        var onStage = hud.ScoreClockPhase == "us_only" ? "蓝方" : "红方";
+        var offStage = hud.ScoreClockPhase == "us_only" ? "红方" : "蓝方";
         var remaining = Math.Max(0, 10 - hud.ScoreClockSeconds);
-        return $"读秒中 · {offStage}台下, {onStage}每10秒+1 (剩 {remaining:0.0}s)";
+        return $"读秒中 · {offStage}台下，{onStage}每 10s +1（剩 {remaining:0.0}s）";
     }
 
     /// <summary>Yaw normalized to [0, 180) for display (camera heading is half-turn symmetric).</summary>
@@ -808,16 +1435,9 @@ public partial class HudPanel : Control
     /// <summary>One feed line as BBCode, colored by category (referee/score/FSM).</summary>
     private static string EventLine(string msg)
     {
-        var color = msg.StartsWith("[referee]", StringComparison.Ordinal) ? "fae05a"
-            : msg.StartsWith("[fsm]", StringComparison.Ordinal) ? "8b97a8"
-            : "4fd9ad";
+        var color = msg.StartsWith("[referee]", StringComparison.Ordinal) ? "f2bd4f"
+            : msg.StartsWith("[fsm]", StringComparison.Ordinal) ? "8ea0b8"
+            : "4cd4a3";
         return $"[color=#{color}]{msg.Replace("[", "[lb]", StringComparison.Ordinal)}[/color]";
     }
-
-    private static string StateChip(RobotVisual robot, string side)
-        => robot.State switch
-        {
-            null or "" => $"{side}方 未知",
-            _ => $"{side}方 [{robot.State}]",
-        };
 }

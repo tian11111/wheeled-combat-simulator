@@ -1804,3 +1804,24 @@ legacy 接触默认翻转——L1+L2+L3 全开（用户拍板"都开"）
 ### Status
 
 [OK] **Completed**
+
+
+## Session 41: 桌面端 UI 视觉与交互统一升级
+
+**Date**: 2026-12-17
+**Task**: 桌面端 UI 视觉与交互统一升级
+**Branch**: `fix/baseline-p0-and-oracle-metrics`
+
+### Summary
+
+抽离共享深色精密赛控台主题 UiTheme.cs；重构主界面 HUD（顶中赛况条、全按钮化操作台、可折叠事件流、单色回放条）、布局编辑器（单行顶栏+底部 6 按钮上下文胶囊）、系统设置弹窗（左侧三分组导航+窄屏顶栏自适应+页脚主次分层）及实车复盘面板（统一抽屉、图表/地图网格与高亮、复盘期隐藏原 HUD 改显顶部复盘条）；通过 0 警告构建、865/865 单测、Godot parity/camera/edit/7 页 settings 冒烟、Forward+ 与 GL Compatibility 双渲染器多分辨率截屏及桌面实机人工验收。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `989bdf2` | (see git log) |
+
+### Status
+
+[OK] **Completed**

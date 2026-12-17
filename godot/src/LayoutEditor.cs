@@ -288,9 +288,7 @@ public partial class LayoutEditor : Node3D
         }
         if (Input.IsActionJustPressed("editor_snap_toggle"))
         {
-            _snap = !_snap;
-            _message = _snap ? "网格吸附: 开 (0.01m / 5°)" : "网格吸附: 关";
-            PreviewChanged?.Invoke();
+            RequestToggleSnap();
         }
         if (Input.IsActionJustPressed("editor_rotate_ccw"))
         {
@@ -771,6 +769,32 @@ public partial class LayoutEditor : Node3D
     }
 
     public bool CanApplyNow => _draft?.CanApply == true;
+
+    public bool HasSelectedBlock => _selected == Selection.Block && _draft is not null
+        && _selectedBlock >= 0 && _selectedBlock < _draft.State.Blocks.Count;
+
+    public bool SnapEnabled => _snap;
+
+    public void RequestAddBlock() => AddBlock(BlockKind.Buff);
+
+    public void RequestToggleBlockKind() => ToggleSelectedBlockKind();
+
+    public void RequestRemoveBlock() => RemoveSelectedBlock();
+
+    public void RequestToggleSnap()
+    {
+        if (_draft is null)
+        {
+            return;
+        }
+        _snap = !_snap;
+        _message = _snap ? "网格吸附: 开 (0.01m / 5°)" : "网格吸附: 关";
+        PreviewChanged?.Invoke();
+    }
+
+    public void RequestRotateCcw() => RotateField(-LayoutDraft.RotationSnap);
+
+    public void RequestRotateCw() => RotateField(LayoutDraft.RotationSnap);
 
     public void RequestSave() => _saveDialog.PopupCentered(new Vector2I(860, 620));
 

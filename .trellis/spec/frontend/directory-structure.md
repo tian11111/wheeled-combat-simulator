@@ -10,6 +10,7 @@ godot/src/MatchSession.cs    # replay/live session lifecycle
 godot/src/ParityCheck.cs     # headless cross-end validation
 godot/src/LayoutDraft.cs     # pure layout editing model and serialization
 godot/src/ArenaVisualizer.cs # Godot rendering/input orchestration
+godot/src/UiTheme.cs         # shared dark-telemetry design tokens, font hierarchy, and Godot Theme factory
 ```
 
 Keep rendering consumers downstream of `SnapshotView`; keep layout edits in

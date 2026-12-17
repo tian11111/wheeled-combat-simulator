@@ -9,28 +9,34 @@ namespace Sim.GodotShell;
 
 public partial class SettingsPanel : Control
 {
-    private static readonly Color Glass = new(0.055f, 0.085f, 0.14f, 0.82f);
-    private static readonly Color GlassRaised = new(0.10f, 0.14f, 0.21f, 0.88f);
-    private static readonly Color Backdrop = new(0.005f, 0.012f, 0.028f, 0.72f);
-    private static readonly Color Border = new(0.30f, 0.52f, 0.82f, 0.82f);
-    private static readonly Color Blue = new(0.35f, 0.67f, 1.0f);
-    private static readonly Color Green = new(0.30f, 0.90f, 0.70f);
-    private static readonly Color Yellow = new(1.0f, 0.76f, 0.25f);
-    private static readonly Color Red = new(1.0f, 0.36f, 0.35f);
-    private static readonly Color Primary = new(0.92f, 0.96f, 1.0f);
-    private static readonly Color Secondary = new(0.62f, 0.70f, 0.82f);
+    private static readonly Color Backdrop = UiTheme.SurfaceBackdrop;
+    private static readonly Color Blue = UiTheme.AccentBlue;
+    private static readonly Color Green = UiTheme.AccentGreen;
+    private static readonly Color Yellow = UiTheme.AccentAmber;
+    private static readonly Color Red = UiTheme.AccentRed;
+    private static readonly Color Primary = UiTheme.TextPrimary;
+    private static readonly Color Secondary = UiTheme.TextSecondary;
     /// <summary>灰字: 当前来源不使用的输入说明 (批4 R4.5)。</summary>
-    private static readonly Color Muted = new(0.44f, 0.49f, 0.57f);
+    private static readonly Color Muted = UiTheme.TextMuted;
 
     // 对话框设计尺寸; 实际尺寸 = min(设计尺寸, 视口 × 0.9 / uiScale), 见 UpdateDialogRect。
-    private const float DialogDesignWidth = 980f;
-    private const float DialogDesignHeight = 620f;
+    private const float DialogDesignWidth = 1000f;
+    private const float DialogDesignHeight = 640f;
+    private const float NarrowNavThreshold = 680f;
 
     private readonly Dictionary<string, SpinBox> _parameterInputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CheckButton> _automaticInputs = new(StringComparer.Ordinal);
 
     private PanelContainer? _dialog;
+    private BoxContainer? _bodySplit;
+    private PanelContainer? _navSidebar;
+    private ScrollContainer? _navTopStrip;
+    private readonly Dictionary<int, Button> _sideNavButtons = new();
+    private readonly Dictionary<int, Button> _topNavButtons = new();
+    private readonly Dictionary<int, string> _tabFooterNotes = new();
+    private bool _pendingSimulationChanges;
     private TabContainer? _tabs;
+    private PanelContainer? _errorBox;
     private Label? _error;
     private Label? _pendingNote;
     private Button? _apply;
@@ -184,6 +190,7 @@ public partial class SettingsPanel : Control
         if (_tabs is not null)
         {
             _tabs.CurrentTab = Mathf.Clamp(index, 0, _tabs.GetTabCount() - 1);
+            SyncNavSelection();
         }
     }
 
@@ -195,6 +202,7 @@ public partial class SettingsPanel : Control
         SetAnchorsPreset(LayoutPreset.FullRect);
         MouseFilter = MouseFilterEnum.Stop;
         ProcessMode = ProcessModeEnum.Always;
+        Theme = UiTheme.GetSharedTheme();
         Resized += UpdatePivot;
         Visible = false;
         SyncViewportRect();
@@ -240,12 +248,9 @@ public partial class SettingsPanel : Control
         CloseBlockLayoutConfirm(cancelEdits: true);
         UpdateBlockCustomTooltip();
         LoadControls(settings);
-        if (_pendingNote is not null)
-        {
-            _pendingNote.Text = pendingSimulationChanges
-                ? SettingsText.PendingChangesNote
-                : SettingsText.NoPendingChangesNote;
-        }
+        _pendingSimulationChanges = pendingSimulationChanges;
+        UpdateContextFooterNote();
+        SyncNavSelection();
         ClearError();
         Visible = true;
         _apply?.GrabFocus();
@@ -283,7 +288,8 @@ public partial class SettingsPanel : Control
         {
             MouseFilter = MouseFilterEnum.Stop,
         };
-        _dialog.AddThemeStyleboxOverride("panel", MakePanelStyle(Blue));
+        _dialog.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeCardStyle(UiTheme.SurfaceModal, accentTop: null, radius: UiTheme.RadiusModal, padX: 0, padY: 0, shadowSize: 18));
         AddChild(_dialog);
 
         // 外层滚动兜底 (批4 R4.3): 视口小或 uiScale 大时对话框按视口反缩放取 min,
@@ -300,41 +306,58 @@ public partial class SettingsPanel : Control
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        margin.AddThemeConstantOverride("margin_left", 22);
-        margin.AddThemeConstantOverride("margin_top", 18);
-        margin.AddThemeConstantOverride("margin_right", 22);
-        margin.AddThemeConstantOverride("margin_bottom", 18);
+        margin.AddThemeConstantOverride("margin_left", 18);
+        margin.AddThemeConstantOverride("margin_top", 14);
+        margin.AddThemeConstantOverride("margin_right", 18);
+        margin.AddThemeConstantOverride("margin_bottom", 14);
         dialogScroll.AddChild(margin);
 
-        var root = new VBoxContainer();
+        var root = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
         root.AddThemeConstantOverride("separation", 10);
         margin.AddChild(root);
 
+        // 页头
         var header = new HBoxContainer();
         header.AddThemeConstantOverride("separation", 12);
         root.AddChild(header);
         var titleBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         titleBox.AddThemeConstantOverride("separation", 2);
         header.AddChild(titleBox);
-        AddLabel(titleBox, "SYSTEM SETTINGS  /  系统设置", 11, Blue);
-        AddLabel(titleBox, "桌面控制台配置", 23, Primary);
-        var close = MakeButton("×", Secondary, new Vector2(42, 36));
+        UiTheme.CreateLabel(titleBox, "SYSTEM SETTINGS  ·  系统设置", 10, Blue, UiTheme.MonoBold, clipText: false);
+        UiTheme.CreateLabel(titleBox, "桌面控制台配置", 20, Primary, UiTheme.SansBold, clipText: false);
+        var close = MakeVariantButton("×", UiButtonVariant.Ghost, Secondary, new Vector2(36, 34));
+        close.AddThemeFontSizeOverride("font_size", 16);
         close.TooltipText = "关闭 (Esc)";
         close.Pressed += Cancel;
         header.AddChild(close);
 
+        root.AddChild(new HSeparator());
+
+        // 主体区: 宽屏 = 左侧分组导航 + 右侧内容栈; 窄屏自动回退顶部横条
+        _bodySplit = new BoxContainer
+        {
+            Vertical = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _bodySplit.AddThemeConstantOverride("separation", 14);
+        root.AddChild(_bodySplit);
+
+        BuildNavigationChrome(_bodySplit);
+
         var tabs = new TabContainer
         {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
             // 最小高度只是"页面压缩地板" (批4 R4.3): 每页内容各自滚动, 视口/uiScale
-            // 变小时标签区可以压到 260 仍可操作 —— 1280×720 @ uiScale 1.4 的对话框
-            // 因此刚好放下页脚 (完整可见); 更极端的 640×360 才由外层兜底滚动接管。
-            CustomMinimumSize = new Vector2(0, 260),
-            TabsVisible = true,
+            // 变小时标签区可以压到 220 仍可操作 —— 1280×720 @ uiScale 1.4 的对话框
+            // 完整展示标题、导航与页脚。
+            CustomMinimumSize = new Vector2(0, 220),
+            TabsVisible = false,
         };
-        root.AddChild(tabs);
+        _bodySplit.AddChild(tabs);
         _tabs = tabs;
-        // 每页 = 内容 + 页脚生效时机 note (批3 R3.5, 文案常量在 SettingsText)。
+        // 子页顺序与 TabKeys (0..6) 严格一一对应，确保 SelectTab / --settings-tab 100% 兼容。
         AddSettingsTab(tabs, BuildDisplayPage(), "显示与窗口", SettingsText.DisplayApplyFooter);
         AddSettingsTab(tabs, BuildSimulationPage(), "仿真参数", SettingsText.AutoReloadApplyFooter);
         AddSettingsTab(tabs, BuildControllerPage(), "小车控制器", SettingsText.AutoReloadApplyFooter);
@@ -342,32 +365,49 @@ public partial class SettingsPanel : Control
         AddSettingsTab(tabs, BuildVisionPage(), "视觉", SettingsText.AutoReloadApplyFooter);
         AddSettingsTab(tabs, BuildBlocksPage(), "能量块", SettingsText.AutoReloadApplyFooter);
         AddSettingsTab(tabs, BuildMatchPage(), "比赛/场景", SettingsText.AutoReloadApplyFooter);
+        SyncNavSelection();
 
-        _pendingNote = AddNoteLabel(root, SettingsText.NoPendingChangesNote, 11, Yellow);
+        // 校验错误横幅 (仅出错时展开，不挤占底部按钮宽度)
+        _errorBox = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
+        };
+        _errorBox.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(Red, UiTheme.SurfaceInset, UiTheme.RadiusControl, 10, 6));
+        root.AddChild(_errorBox);
+        _error = AddNoteLabel(_errorBox, "", 11, Red);
 
-        var footer = new HBoxContainer();
+        root.AddChild(new HSeparator());
+
+        // 单行动态上下文状态提示 (合并原每页底注与全局待生效提示)
+        _pendingNote = AddNoteLabel(root, SettingsText.DisplayApplyFooter, 11, Secondary);
+
+        // 页脚操作栏: 左侧次级配置工具，右侧主操作 (取消 + 实心应用设置)
+        var footer = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         footer.AddThemeConstantOverride("separation", 8);
         root.AddChild(footer);
-        _error = AddNoteLabel(footer, "", 11, Red, new Vector2(0, 36));
-        _error.SizeFlagsHorizontal = SizeFlags.ExpandFill;
 
         // 配置包两按钮 (批1 R1.1): 只负责选文件与转发请求, bundle 内容由 Main 收集/落盘。
-        var exportBundle = MakeButton("导出配置包…", Blue, new Vector2(116, 38));
+        var exportBundle = MakeVariantButton("导出配置包…", UiButtonVariant.Ghost, Blue, new Vector2(96, 36));
         exportBundle.TooltipText = "把主设置 / 外观模型 / 当前场景导出为单个 JSON 配置包；导出目录旁有 train-config.json 时自动附带";
         exportBundle.Pressed += RequestExportBundle;
         footer.AddChild(exportBundle);
-        var importBundle = MakeButton("导入配置包…", Blue, new Vector2(116, 38));
+        var importBundle = MakeVariantButton("导入配置包…", UiButtonVariant.Ghost, Blue, new Vector2(96, 36));
         importBundle.TooltipText = "导入配置包：版本不匹配或内容无效会被拒绝；确认后覆盖主设置 / 外观模型 / 场景 / 训练配置";
         importBundle.Pressed += RequestImportBundle;
         footer.AddChild(importBundle);
 
-        _restore = MakeButton("恢复默认", Secondary, new Vector2(108, 38));
+        _restore = MakeVariantButton("恢复默认", UiButtonVariant.Danger, Red, new Vector2(84, 36));
         _restore.Pressed += RestoreDefaults;
         footer.AddChild(_restore);
-        var cancel = MakeButton("取消", Secondary, new Vector2(88, 38));
+
+        footer.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+
+        var cancel = MakeVariantButton("取消", UiButtonVariant.Ghost, Secondary, new Vector2(76, 36));
         cancel.Pressed += Cancel;
         footer.AddChild(cancel);
-        _apply = MakeButton("应用设置", Green, new Vector2(120, 38));
+        _apply = MakeVariantButton("应用设置", UiButtonVariant.Primary, Green, new Vector2(108, 36));
         _apply.FocusMode = FocusModeEnum.All;
         _apply.Pressed += ApplyDraft;
         footer.AddChild(_apply);
@@ -378,10 +418,124 @@ public partial class SettingsPanel : Control
         UpdateDialogRect();
     }
 
+    /// <summary>构建左侧分组导航栏与窄窗回退顶栏；所有项映射到原 TabContainer 下标 0–6。</summary>
+    private void BuildNavigationChrome(BoxContainer host)
+    {
+        var groups = new (string GroupTitle, (int TabIndex, string Label)[] Items)[]
+        {
+            ("界面与比赛", [(0, "显示与窗口"), (6, "比赛 / 场景")]),
+            ("仿真与策略", [(1, "仿真参数"), (2, "小车控制器")]),
+            ("车体与环境", [(3, "小车与传感器"), (4, "视觉来源"), (5, "能量块布局")]),
+        };
+
+        _navSidebar = new PanelContainer
+        {
+            CustomMinimumSize = new Vector2(160, 0),
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _navSidebar.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeBox(UiTheme.SurfaceInset, UiTheme.BorderSubtle, UiTheme.RadiusCard, 8, 8));
+        host.AddChild(_navSidebar);
+
+        var sideScroll = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _navSidebar.AddChild(sideScroll);
+
+        var sideBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        sideBox.AddThemeConstantOverride("separation", 2);
+        sideScroll.AddChild(sideBox);
+
+        _navTopStrip = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            CustomMinimumSize = new Vector2(0, 38),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
+        };
+        host.AddChild(_navTopStrip);
+
+        var topBox = new HBoxContainer();
+        topBox.AddThemeConstantOverride("separation", 6);
+        _navTopStrip.AddChild(topBox);
+
+        for (var g = 0; g < groups.Length; g++)
+        {
+            if (g > 0)
+            {
+                sideBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 4) });
+            }
+            UiTheme.CreateLabel(sideBox, groups[g].GroupTitle, 10, Muted, UiTheme.SansSemiBold,
+                new Vector2(0, 16), clipText: false);
+            foreach (var (tabIndex, label) in groups[g].Items)
+            {
+                var idx = tabIndex;
+                var sideBtn = new Button
+                {
+                    Text = label,
+                    Alignment = HorizontalAlignment.Left,
+                    CustomMinimumSize = new Vector2(0, 27),
+                    SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                    FocusMode = FocusModeEnum.None,
+                };
+                sideBtn.Pressed += () => SelectTab(idx);
+                sideBox.AddChild(sideBtn);
+                _sideNavButtons[idx] = sideBtn;
+
+                var topBtn = new Button
+                {
+                    Text = label,
+                    CustomMinimumSize = new Vector2(0, 30),
+                    FocusMode = FocusModeEnum.None,
+                };
+                topBtn.Pressed += () => SelectTab(idx);
+                topBox.AddChild(topBtn);
+                _topNavButtons[idx] = topBtn;
+            }
+        }
+    }
+
+    private void SyncNavSelection()
+    {
+        var current = _tabs?.CurrentTab ?? 0;
+        foreach (var (idx, btn) in _sideNavButtons)
+        {
+            UiTheme.StyleButton(btn, UiButtonVariant.NavItem, Blue, active: idx == current, padX: 10, padY: 3);
+        }
+        foreach (var (idx, btn) in _topNavButtons)
+        {
+            UiTheme.StyleButton(btn, UiButtonVariant.ToggleChip, Blue, active: idx == current, padX: 10, padY: 4);
+        }
+        UpdateContextFooterNote();
+    }
+
+    private void UpdateContextFooterNote()
+    {
+        if (_pendingNote is null)
+        {
+            return;
+        }
+        if (_pendingSimulationChanges)
+        {
+            _pendingNote.Text = SettingsText.PendingChangesNote;
+            _pendingNote.AddThemeColorOverride("font_color", Yellow);
+            return;
+        }
+        var current = _tabs?.CurrentTab ?? 0;
+        _pendingNote.Text = _tabFooterNotes.TryGetValue(current, out var note)
+            ? note
+            : SettingsText.NoPendingChangesNote;
+        _pendingNote.AddThemeColorOverride("font_color", Secondary);
+    }
+
     /// <summary>
-    /// 对话框自适应尺寸 (批4 R4.3): min(980, 视口×0.9) × min(620, 视口×0.9) 的 UI 局部
-    /// 尺寸 —— 面板整体按 uiScale 反缩放 (Scale 缩放 + PivotOffset 居中), 故局部尺寸必须
-    /// 除以 scale 才是屏幕尺寸, uiScale 1.4 与 640×360 小窗下都不会超出视口。
+    /// 对话框自适应尺寸 (批4 R4.3): min(1000, 视口×0.9) × min(640, 视口×0.9) 的 UI 局部
+    /// 尺寸；宽屏采用左侧分组导航，窄视口 (< 680) 自动切回顶部横条避免挤压表单。
     /// </summary>
     private void UpdateDialogRect()
     {
@@ -394,22 +548,27 @@ public partial class SettingsPanel : Control
         var width = Mathf.Min(DialogDesignWidth, viewport.X * 0.9f / scale);
         var height = Mathf.Min(DialogDesignHeight, viewport.Y * 0.9f / scale);
         SetCenteredRect(_dialog, width, height);
+
+        if (_bodySplit is not null && _navSidebar is not null && _navTopStrip is not null)
+        {
+            var narrow = width < NarrowNavThreshold;
+            _bodySplit.Vertical = narrow;
+            _navSidebar.Visible = !narrow;
+            _navTopStrip.Visible = narrow;
+        }
     }
 
     /// <summary>
-    /// 把一个标签页内容包成"内容(占满) + 页脚生效时机 note" (批3 R3.5): note 固定在
-    /// 标签页底部, 不随页内滚动跑掉。最小高度 22 (UI 局部单位) 保留 —— 单行页脚在
-    /// 任何比例下都有稳定占位; 换行后由 AddNoteLabel 的自动换行最小高度接管。
+    /// 注册设置页并记录其生效时机说明 (统一展示在页脚单行状态栏，避免与全局提示重复叠加)。
     /// </summary>
-    private static void AddSettingsTab(TabContainer tabs, Control content, string title, string footerNote)
+    private void AddSettingsTab(TabContainer tabs, Control content, string title, string footerNote)
     {
-        var page = new VBoxContainer();
-        page.AddThemeConstantOverride("separation", 6);
+        var index = tabs.GetTabCount();
+        _tabFooterNotes[index] = footerNote;
         content.SizeFlagsVertical = SizeFlags.ExpandFill;
-        page.AddChild(content);
-        AddNoteLabel(page, footerNote, 11, Secondary, new Vector2(0, 22));
-        tabs.AddChild(page);
-        tabs.SetTabTitle(tabs.GetTabCount() - 1, title);
+        content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        tabs.AddChild(content);
+        tabs.SetTabTitle(index, title);
     }
 
     /// <summary>
@@ -594,13 +753,13 @@ public partial class SettingsPanel : Control
     private Control BuildDisplayPage()
     {
         var scroll = MakeScrollPage("DisplaySettings", out var root);
-        AddLabel(root, "渲染窗口", 16, Primary);
-        AddNoteLabel(root, "沿用 1280×720 设计视口，窗口尺寸只改变显示比例，不改变仿真几何。", 11, Secondary);
+        AddPageHeading(root, "显示与窗口", "沿用 1280×720 设计视口，窗口尺寸只改变显示比例，不改变仿真几何。");
 
-        var grid = new GridContainer { Columns = 2, CustomMinimumSize = new Vector2(0, 150) };
+        var card = MakeSectionCard(root, "渲染窗口与缩放", Blue);
+        var grid = new GridContainer { Columns = 2 };
         grid.AddThemeConstantOverride("h_separation", 18);
         grid.AddThemeConstantOverride("v_separation", 10);
-        root.AddChild(grid);
+        card.AddChild(grid);
         AddLabel(grid, "窗口宽度", 12, Secondary);
         _width = MakeSpin(640, 7680, 1, "px");
         grid.AddChild(_width);
@@ -621,7 +780,7 @@ public partial class SettingsPanel : Control
 
         AddNoteLabel(root,
             "提示：全屏下仍按屏幕比例缩放控制台；界面缩放只影响桌面 UI，不进入 Scenario、Snapshot 或回放指纹。",
-            12, Blue);
+            11, Blue);
         root.AddChild(new Control { SizeFlagsVertical = SizeFlags.ExpandFill });
         return scroll;
     }
@@ -674,21 +833,9 @@ public partial class SettingsPanel : Control
 
     private Control BuildSimulationPage()
     {
-        var scroll = new ScrollContainer
-        {
-            Name = "SimulationParameters",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-        };
-        var root = new VBoxContainer();
-        root.AddThemeConstantOverride("separation", 8);
-        root.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        scroll.AddChild(root);
-        AddLabel(root, "核心参数覆盖", 16, Primary);
-        AddNoteLabel(root,
-            "只保存你明确修改的参数；“自动”表示沿用 Sim.Core 默认值。实验性参数用于标定和回放复现，请谨慎使用。",
-            11, Secondary);
+        var scroll = MakeScrollPage("SimulationParameters", out var root);
+        AddPageHeading(root, "仿真参数覆盖",
+            "只保存你明确修改的参数；“自动”表示沿用 Sim.Core 默认值。实验性参数用于标定和回放复现，请谨慎使用。");
         AddParameterGroup(root, "常用", "比赛判定、传感器与恢复相关", Blue);
         AddParameterGroup(root, "高级", "堵转、摩擦、碰撞与登台门控", Yellow);
         AddDevSection(root);
@@ -702,11 +849,21 @@ public partial class SettingsPanel : Control
     /// </summary>
     private void AddDevSection(VBoxContainer parent)
     {
+        var card = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        card.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeBox(UiTheme.SurfaceRaised, UiTheme.BorderSubtle, UiTheme.RadiusCard, 12, 10));
+        parent.AddChild(card);
+
+        var cardBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        cardBox.AddThemeConstantOverride("separation", 8);
+        card.AddChild(cardBox);
+
         var section = new VBoxContainer { Visible = false };
         section.AddThemeConstantOverride("separation", 6);
         _devSection = section;
 
-        _devToggle = MakeButton("▸ 高级 / 开发者", Secondary, new Vector2(0, 34));
+        _devToggle = MakeVariantButton("▸ 高级 / 开发者（legacy 接触开关）", UiButtonVariant.Ghost, Yellow, new Vector2(0, 32));
+        _devToggle.Alignment = HorizontalAlignment.Left;
         _devToggle.TooltipText = "legacy 物理接触求解扩展（L1/L2/L3）与开发者开关；默认全开 = 现行为";
         _devToggle.Pressed += () =>
         {
@@ -714,16 +871,16 @@ public partial class SettingsPanel : Control
             section.Visible = visible;
             if (_devToggle is not null)
             {
-                _devToggle.Text = visible ? "▾ 高级 / 开发者" : "▸ 高级 / 开发者";
+                _devToggle.Text = visible ? "▾ 高级 / 开发者（legacy 接触开关）" : "▸ 高级 / 开发者（legacy 接触开关）";
             }
         };
-        parent.AddChild(_devToggle);
-        parent.AddChild(section);
+        cardBox.AddChild(_devToggle);
+        cardBox.AddChild(section);
 
-        var warning = AddNoteLabel(section,
+        AddNoteLabel(section,
             "改动影响碰撞判定，回放身份会失配：开启态录制的 legacy 回放只有在相同的 L1/L2/L3 组合下才可复现。"
             + "默认全开 = 现行为；仅 legacy 后端消费这三个开关（mujoco 不看）。改动保存后自动重开当前对局。",
-            11, Yellow, new Vector2(0, 44));
+            11, Yellow);
         _devL1 = MakeDevCheck(section, "L1 车-车 OBB 稳态分离 + 台壁位移钳位",
             "顶牛互穿修复（0.120 → 0.001 m）；关闭 = 回到旧 legacy 接触路径");
         _devL2 = MakeDevCheck(section, "L2 车-块 OBB 分离 + 推块速度镜像",
@@ -747,32 +904,20 @@ public partial class SettingsPanel : Control
 
     private Control BuildControllerPage()
     {
-        // 展演说明加入后内容超出页高: 与仿真/小车页同为滚动容器。
-        var scroll = new ScrollContainer
-        {
-            Name = "ControllerSettings",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-        };
-        var page = new VBoxContainer();
-        page.AddThemeConstantOverride("separation", 10);
-        page.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        scroll.AddChild(page);
-        var root = page;
-        AddLabel(root, SettingsText.ControllerTitle, 16, Primary);
-        AddNoteLabel(root,
+        var scroll = MakeScrollPage("ControllerSettings", out var root);
+        AddPageHeading(root, SettingsText.ControllerTitle,
             "使用外部命令/脚本通过既有 JSONL stdio 协议控制小车，不启动 Godot 内嵌代码编辑器。外部进程拥有本机权限，请只运行可信代码。",
-            11, Yellow);
-        root.AddChild(BuildControllerSection("我方 / BLUE（RL 展演）", RoleNames.Us,
+            Yellow);
+        root.AddChild(BuildControllerSection("我方 · BLUE（RL 展演）", RoleNames.Us,
             SettingsText.ControllerCommandPlaceholderUs));
-        root.AddChild(BuildControllerSection("对手 / RED", RoleNames.Them,
+        root.AddChild(BuildControllerSection("对手 · RED", RoleNames.Them,
             SettingsText.ControllerCommandPlaceholderThem));
-        AddNoteLabel(root,
+        var infoCard = MakeSectionCard(root, "协议与展演说明", Secondary);
+        AddNoteLabel(infoCard,
             "协议：每行输入 observation JSON，输出 {\"v\":...,\"w\":...,\"requestId\":...}；超时或坏行会安全回退为零动作并显示 fault。",
             11, Secondary);
         // 我方 external 的新语义（RL 展演）与边界：与 Main 的装配决策同一口径。
-        AddNoteLabel(root,
+        AddNoteLabel(infoCard,
             "我方 external = SCORE_BLOCK 展演（RL 策略）：只在 physics.backend=mujoco 的场景启用；"
             + "legacy 场景会被拒绝并回退内置 FSM（设置仍保存，换回 mujoco 场景重应用即恢复）。"
             + "应用设置时自动预检一次（启动→握手→立刻释放）；预检不覆盖首帧模型加载时间，建议超时 ≥ 5000 ms。"
@@ -785,22 +930,17 @@ public partial class SettingsPanel : Control
 
     private Control BuildControllerSection(string title, string role, string? commandPlaceholder = null)
     {
+        var accent = role == RoleNames.Us ? Blue : Red;
         var panel = new PanelContainer
         {
-            CustomMinimumSize = new Vector2(0, 120),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        panel.AddThemeStyleboxOverride("panel", MakePanelStyle(role == RoleNames.Us ? Blue : Red));
-        var margin = new MarginContainer();
-        margin.AddThemeConstantOverride("margin_left", 12);
-        margin.AddThemeConstantOverride("margin_top", 10);
-        margin.AddThemeConstantOverride("margin_right", 12);
-        margin.AddThemeConstantOverride("margin_bottom", 10);
-        panel.AddChild(margin);
-        var root = new VBoxContainer();
-        root.AddThemeConstantOverride("separation", 7);
-        margin.AddChild(root);
-        AddLabel(root, title, 13, role == RoleNames.Us ? Blue : Red);
+        panel.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceRaised, UiTheme.RadiusCard, 12, 10));
+        var root = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        root.AddThemeConstantOverride("separation", 8);
+        panel.AddChild(root);
+        UiTheme.CreateLabel(root, title, 13, accent, UiTheme.SansSemiBold, clipText: false);
 
         var row = new HBoxContainer();
         row.AddThemeConstantOverride("separation", 8);
@@ -837,14 +977,7 @@ public partial class SettingsPanel : Control
         var preflight = MakeButton("预检", Blue, new Vector2(72, 30));
         preflight.TooltipText = "启动一次外部控制器并等待单帧应答, 校验命令与协议; 预检进程随即回收";
         preflightRow.AddChild(preflight);
-        var preflightResult = new Label
-        {
-            Text = "",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 26),
-        };
-        preflightResult.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        preflightRow.AddChild(preflightResult);
+        var preflightResult = AddNoteLabel(preflightRow, "", 11, Secondary);
         preflight.Pressed += () => RequestPreflight(role, mode, command, timeout);
 
         if (role == RoleNames.Us)
@@ -930,23 +1063,19 @@ public partial class SettingsPanel : Control
 
     private void AddParameterGroup(VBoxContainer parent, string group, string description, Color accent)
     {
-        var heading = new HBoxContainer();
-        heading.AddThemeConstantOverride("separation", 10);
-        parent.AddChild(heading);
-        AddLabel(heading, group, 14, accent, new Vector2(70, 0));
-        AddLabel(heading, description, 11, Secondary);
+        var card = MakeSectionCard(parent, group, accent, description);
 
         foreach (var definition in SimulationParameterCatalog.ForGroup(group))
         {
             var row = new HBoxContainer();
             row.AddThemeConstantOverride("separation", 8);
             row.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            parent.AddChild(row);
-            var label = AddLabel(row, definition.Label, 12, Primary, new Vector2(188, 32));
+            card.AddChild(row);
+            var label = AddLabel(row, definition.Label, 12, Primary, new Vector2(180, 30));
             // R4.1: tooltip 用目录里的中文说明 (含影响方向与单位), 不再暴露内部键名。
             label.TooltipText = definition.Description;
             var input = MakeSpin(definition.Minimum, definition.Maximum, definition.Step, definition.Unit);
-            input.CustomMinimumSize = new Vector2(160, 32);
+            input.CustomMinimumSize = new Vector2(150, 30);
             input.AllowLesser = true;
             input.AllowGreater = true;
             input.TooltipText = $"{definition.Description} 范围 {ParameterRangeText(definition)}，默认 {FormatNumber(definition.DefaultValue)}。";
@@ -954,14 +1083,14 @@ public partial class SettingsPanel : Control
             // 单位只在 SpinBox 的 Suffix 上出现一次 (批4 R4.1: 删掉重复的单位列)。
             if (definition.Experimental)
             {
-                AddLabel(row, "实验性", 10, Yellow, new Vector2(46, 32));
+                UiTheme.CreateBadge(row, "实验性", Yellow, 10);
             }
             if (definition.AllowAutomatic)
             {
                 var automatic = new CheckButton
                 {
                     Text = "自动",
-                    CustomMinimumSize = new Vector2(70, 32),
+                    CustomMinimumSize = new Vector2(70, 30),
                     FocusMode = FocusModeEnum.None,
                     TooltipText = "勾选 = 不写入该覆盖，沿用 Sim.Core 默认值；取消勾选后才保存这里的数值。",
                 };
@@ -972,7 +1101,7 @@ public partial class SettingsPanel : Control
             }
             else
             {
-                AddLabel(row, "默认", 10, Secondary, new Vector2(46, 32));
+                AddLabel(row, "默认", 10, Secondary, new Vector2(46, 30));
             }
             _parameterInputs[definition.Key] = input;
         }
@@ -1298,29 +1427,16 @@ public partial class SettingsPanel : Control
 
     private Control BuildVehiclePage()
     {
-        // 传感器/外观两区展开后远超一页: 与仿真参数页同为滚动容器。
-        var scroll = new ScrollContainer
-        {
-            Name = "VehicleSettings",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-        };
-        var page = new VBoxContainer();
-        page.AddThemeConstantOverride("separation", 10);
-        page.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        scroll.AddChild(page);
+        var scroll = MakeScrollPage("VehicleSettings", out var page);
 
-        AddLabel(page, "小车", 16, Primary);
-        // 批3 R3.1/R3.5: 小车设置已计入变更检测, 保存即自动重开当前对局 —— 不再写"下一场或 F5"。
-        AddNoteLabel(page,
-            "比赛双方同款真车的物理规格；应用于 v2 真车几何场景。改动保存后自动重开当前对局生效（回放/布局编辑中为下一场）。",
-            11, Secondary);
+        AddPageHeading(page, "小车与传感器",
+            "比赛双方同款真车的物理规格；应用于 v2 真车几何场景。改动保存后自动重开当前对局生效（回放/布局编辑中为下一场）。");
 
+        var specCard = MakeSectionCard(page, "整车物理规格（MuJoCo v2）", Blue);
         var grid = new GridContainer { Columns = 2 };
         grid.AddThemeConstantOverride("h_separation", 18);
         grid.AddThemeConstantOverride("v_separation", 10);
-        page.AddChild(grid);
+        specCard.AddChild(grid);
 
         AddLabel(grid, "整车质量（含电池/电机/主控）", 12, Secondary);
         _vehicleMass = MakeSpin(0.2, 20, 0.05, "kg");
@@ -1351,20 +1467,16 @@ public partial class SettingsPanel : Control
             spin.ValueChanged += _ => UpdateVehicleNote();
         }
 
-        _vehicleNote = AddNoteLabel(page, "", 12, Blue, new Vector2(0, 44));
+        _vehicleNote = AddNoteLabel(specCard, "", 11, Blue);
         UpdateVehicleNote();
 
-        AddLabel(page, "传感器覆盖", 16, Primary);
-        AddNoteLabel(page,
-            "以预设为基底克隆自定义 profile 写入双方车辆：整路禁用（读数恒为下限，FSM 门限不触发）"
-            + "或按车体系偏移挂点（实车“挪探头”标定语义，dx=前向 / dy=横向 / dz=高度 / dyaw=朝向）。"
-            + "切换预设会保留当前未应用的通道编辑（同名通道保留编辑，其余回上次保存值或基底默认）。",
-            11, Secondary);
+        var sensorCard = MakeSectionCard(page, "传感器覆盖", Blue,
+            "以预设为基底克隆自定义 profile 写入双方车辆：整路禁用或按车体系偏移挂点；切换预设保留同名通道未应用编辑。");
 
         var presetRow = new HBoxContainer();
         presetRow.AddThemeConstantOverride("separation", 8);
-        page.AddChild(presetRow);
-        AddLabel(presetRow, "传感器预设", 12, Secondary, new Vector2(88, 0));
+        sensorCard.AddChild(presetRow);
+        AddLabel(presetRow, "传感器预设", 12, Secondary, new Vector2(84, 0));
         _sensorProfile = MakeOption(
             ("跟随场景（不改）", ""),
             ("真车 11 路（wheeledCombat11）", SensorProfiles.WheeledCombat11.Id),
@@ -1375,21 +1487,25 @@ public partial class SettingsPanel : Control
         // 切换预设: 保留当前控件上未应用的通道编辑 (批3 R3.2)。
         _sensorProfile.ItemSelected += _ => RebuildSensorChannelRows(preserveEdits: true);
 
-        _sensorBaseNote = AddNoteLabel(page, "", 11, Blue, new Vector2(0, 22));
+        _sensorBaseNote = AddNoteLabel(sensorCard, "", 11, Blue);
+
+        var sensorScroll = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        sensorCard.AddChild(sensorScroll);
 
         _sensorChannelGrid = new GridContainer { Columns = 6 };
         _sensorChannelGrid.AddThemeConstantOverride("h_separation", 6);
         _sensorChannelGrid.AddThemeConstantOverride("v_separation", 4);
-        page.AddChild(_sensorChannelGrid);
+        sensorScroll.AddChild(_sensorChannelGrid);
 
-        AddLabel(page, "外观模型（渲染层）", 16, Primary);
-        AddNoteLabel(page,
-            "us/them 的 glb/gltf 外观绑定：只改渲染，不影响仿真；留空回退 primitive 分件。"
-            + "应用后写入 robot-models.json 并立即生效。模型约定：车头 +Z、原点在地面，"
-            + "scale / yawOffset / heightOffset 三个修正项。",
-            11, Secondary);
-        page.AddChild(BuildRobotModelSection(RoleNames.Us, "我方 / BLUE", Blue));
-        page.AddChild(BuildRobotModelSection(RoleNames.Them, "对手 / RED", Red));
+        var modelCard = MakeSectionCard(page, "外观模型（渲染层）", Yellow,
+            "us/them 的 glb/gltf 外观绑定：只改渲染，不影响仿真；留空回退 primitive 分件。应用后写入 robot-models.json 并立即生效。");
+        modelCard.AddChild(BuildRobotModelSection(RoleNames.Us, "我方 · BLUE", Blue));
+        modelCard.AddChild(BuildRobotModelSection(RoleNames.Them, "对手 · RED", Red));
 
         page.AddChild(new Control { CustomMinimumSize = new Vector2(0, 8) });
         return scroll;
@@ -1398,9 +1514,13 @@ public partial class SettingsPanel : Control
     /// <summary>单个 role 的外观模型输入块: glb 路径 + scale/yawOffset/heightOffset 三修正项。</summary>
     private Control BuildRobotModelSection(string role, string title, Color accent)
     {
-        var box = new VBoxContainer();
-        box.AddThemeConstantOverride("separation", 4);
-        AddLabel(box, title, 13, accent);
+        var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        panel.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceInset, UiTheme.RadiusControl, 10, 8));
+        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 6);
+        panel.AddChild(box);
+        UiTheme.CreateLabel(box, title, 12, accent, UiTheme.SansSemiBold, clipText: false);
         var path = MakePathRow(SettingsText.ModelPathPlaceholder(role), "选择外观模型（*.glb / *.gltf）",
             SettingsText.ModelFilter, directory: false, out var pathInput);
         pathInput.TooltipText =
@@ -1411,24 +1531,24 @@ public partial class SettingsPanel : Control
 
         var row = new HBoxContainer();
         row.AddThemeConstantOverride("separation", 8);
-        AddLabel(row, "缩放", 11, Secondary, new Vector2(40, 0));
+        AddLabel(row, "缩放", 11, Secondary, new Vector2(36, 0));
         var scale = MakeSpin(0.05, 10, 0.01, "x");
-        scale.CustomMinimumSize = new Vector2(120, 32);
+        scale.CustomMinimumSize = new Vector2(104, 30);
         scale.TooltipText = "模型缩放修正（0.05–10×）：只作用于导入的外观节点，不影响仿真几何。";
         row.AddChild(scale);
-        AddLabel(row, "朝向偏移", 11, Secondary, new Vector2(64, 0));
+        AddLabel(row, "朝向", 11, Secondary, new Vector2(36, 0));
         var yaw = MakeSpin(-2 * Math.PI, 2 * Math.PI, 0.01, "rad");
-        yaw.CustomMinimumSize = new Vector2(150, 32);
+        yaw.CustomMinimumSize = new Vector2(124, 30);
         yaw.TooltipText = "绕 Z 轴朝向修正（rad，±2π）：模型车头 +Z 与实际车头对齐用。";
         row.AddChild(yaw);
-        AddLabel(row, "高度偏移", 11, Secondary, new Vector2(64, 0));
+        AddLabel(row, "高度", 11, Secondary, new Vector2(36, 0));
         var height = MakeSpin(-0.2, 0.5, 0.001, "m");
-        height.CustomMinimumSize = new Vector2(150, 32);
+        height.CustomMinimumSize = new Vector2(124, 30);
         height.TooltipText = "竖直修正（m，-0.2–0.5）：模型原点默认在地面，抬升/下压用。";
         row.AddChild(height);
         box.AddChild(row);
         _modelTransformInputs[role] = new[] { scale, yaw, height };
-        return box;
+        return panel;
     }
 
     /// <summary>当前预设选择对应的 profile id (null = 跟随场景, 档位 id 为空串)。</summary>
@@ -1612,31 +1732,21 @@ public partial class SettingsPanel : Control
     /// </summary>
     private Control BuildBlocksPage()
     {
-        var scroll = new ScrollContainer
-        {
-            Name = "BlockLayoutSettings",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-        };
-        var page = new VBoxContainer();
-        page.AddThemeConstantOverride("separation", 10);
-        page.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        scroll.AddChild(page);
+        var scroll = MakeScrollPage("BlockLayoutSettings", out var page);
 
-        AddLabel(page, "能量块布局", 16, Primary);
-        AddNoteLabel(page, SettingsText.BlocksIntro, 11, Secondary);
+        AddPageHeading(page, "能量块布局", SettingsText.BlocksIntro);
 
+        var card = MakeSectionCard(page, "数量与落位配置", Yellow);
         _blockCustom = new CheckButton { Text = "自定义能量块布局", FocusMode = FocusModeEnum.None };
         ApplyCheckButtonTheme(_blockCustom);
         UpdateBlockCustomTooltip();
         _blockCustom.Toggled += OnBlockCustomToggled;
-        page.AddChild(_blockCustom);
+        card.AddChild(_blockCustom);
 
         var grid = new GridContainer { Columns = 2 };
         grid.AddThemeConstantOverride("h_separation", 18);
         grid.AddThemeConstantOverride("v_separation", 10);
-        page.AddChild(grid);
+        card.AddChild(grid);
 
         AddLabel(grid, "增益块数量", 12, Secondary);
         _blockBuffCount = MakeSpin(0, Scenario.MaxBlocks, 1, "个");
@@ -1659,7 +1769,7 @@ public partial class SettingsPanel : Control
         _blockDebuffCount.ValueChanged += _ => UpdateBlockNote();
         _blockPlacement.ItemSelected += _ => UpdateBlockNote();
 
-        _blockNote = AddNoteLabel(page, "", 12, Blue, new Vector2(0, 44));
+        _blockNote = AddNoteLabel(card, "", 11, Blue);
         UpdateBlockInputs();
 
         page.AddChild(new Control { SizeFlagsVertical = SizeFlags.ExpandFill });
@@ -1776,27 +1886,16 @@ public partial class SettingsPanel : Control
     /// </summary>
     private Control BuildMatchPage()
     {
-        var scroll = new ScrollContainer
-        {
-            Name = "MatchSettings",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-        };
-        var page = new VBoxContainer();
-        page.AddThemeConstantOverride("separation", 10);
-        page.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        scroll.AddChild(page);
+        var scroll = MakeScrollPage("MatchSettings", out var page);
 
-        AddLabel(page, "比赛 / 场景", 16, Primary);
-        AddNoteLabel(page,
-            "只在明确覆盖时改场景字段；跟随档与现状逐位一致。应用设置后自动重开当前对局生效（回放/布局编辑中为下一场或 F5）。",
-            11, Secondary, new Vector2(0, 30));
+        AddPageHeading(page, "比赛 / 场景",
+            "只在明确覆盖时改场景字段；跟随档与现状逐位一致。应用设置后自动重开当前对局生效（回放/布局编辑中为下一场或 F5）。");
 
+        var card = MakeSectionCard(page, "后端、场景与种子覆盖", Blue);
         var grid = new GridContainer { Columns = 2 };
         grid.AddThemeConstantOverride("h_separation", 18);
         grid.AddThemeConstantOverride("v_separation", 10);
-        page.AddChild(grid);
+        card.AddChild(grid);
 
         AddLabel(grid, "物理后端", 12, Secondary);
         _matchBackend = MakeOption(
@@ -1847,9 +1946,10 @@ public partial class SettingsPanel : Control
         ApplyCheckButtonTheme(_matchSeedOverride);
         seedRow.AddChild(_matchSeedOverride);
         _matchSeed = MakeSpin(0, 4096, 1, "");
+        _matchSeed.CustomMinimumSize = new Vector2(128, 32);
         _matchSeed.TooltipText = "确定性种子（0-4096，与 batch 种子上限一致）；同 seed 同布局轨迹一致";
         seedRow.AddChild(_matchSeed);
-        _matchRestartSeed = MakeButton("换种子重开", Green, new Vector2(112, 34));
+        _matchRestartSeed = MakeButton("换种子重开", Green, new Vector2(104, 32));
         _matchRestartSeed.TooltipText =
             "把当前种子写进设置并立即按 F5 语义重开（回放/布局编辑中为下一场生效）；不关闭设置页";
         _matchRestartSeed.Pressed += RequestRestartWithSeed;
@@ -1860,7 +1960,7 @@ public partial class SettingsPanel : Control
         _matchSeedOverride.Toggled += _ => UpdateMatchInputs();
         _matchScenarioPath.TextChanged += _ => UpdateMatchNote();
 
-        _matchNote = AddNoteLabel(page, "", 12, Blue, new Vector2(0, 70));
+        _matchNote = AddNoteLabel(card, "", 11, Blue);
         UpdateMatchInputs();
 
         page.AddChild(new Control { SizeFlagsVertical = SizeFlags.ExpandFill });
@@ -1945,16 +2045,15 @@ public partial class SettingsPanel : Control
     private Control BuildVisionPage()
     {
         var scroll = MakeScrollPage("VisionSettings", out var page);
-        AddLabel(page, "视觉源", 16, Primary);
-        AddNoteLabel(page,
+        AddPageHeading(page, "视觉来源",
             "四选一：默认识别率模型不注入外部源（行为与既有比赛逐位一致）；证据包回放与实时 CSV 桥读取本机文件；"
-            + "外部推理进程每场启动子进程消费 stdout JSONL。改动保存后自动重开当前对局生效。",
-            11, Secondary);
+            + "外部推理进程每场启动子进程消费 stdout JSONL。改动保存后自动重开当前对局生效。");
 
-        var grid = new GridContainer { Columns = 2, CustomMinimumSize = new Vector2(0, 210) };
+        var card = MakeSectionCard(page, "检测输入配置", Blue);
+        var grid = new GridContainer { Columns = 2 };
         grid.AddThemeConstantOverride("h_separation", 18);
         grid.AddThemeConstantOverride("v_separation", 10);
-        page.AddChild(grid);
+        card.AddChild(grid);
 
         AddLabel(grid, "视觉来源", 12, Secondary);
         _visionSource = MakeOption(
@@ -2014,7 +2113,7 @@ public partial class SettingsPanel : Control
             _visionProcessCommand.TextChanged += _ => UpdateVisionNote();
         }
 
-        _visionNote = AddNoteLabel(page, "", 12, Blue, new Vector2(0, 44));
+        _visionNote = AddNoteLabel(card, "", 11, Blue);
         UpdateVisionInputs();
 
         page.AddChild(new Control { SizeFlagsVertical = SizeFlags.ExpandFill });
@@ -2133,6 +2232,10 @@ public partial class SettingsPanel : Control
         }
         _error.Text = message;
         _error.AddThemeColorOverride("font_color", Red);
+        if (_errorBox is not null)
+        {
+            _errorBox.Visible = !string.IsNullOrWhiteSpace(message);
+        }
     }
 
     private void ClearError()
@@ -2141,6 +2244,53 @@ public partial class SettingsPanel : Control
         {
             _error.Text = "";
         }
+        if (_errorBox is not null)
+        {
+            _errorBox.Visible = false;
+        }
+    }
+
+    private static void AddPageHeading(VBoxContainer parent, string title, string subtitle, Color? subtitleColor = null)
+    {
+        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 3);
+        parent.AddChild(box);
+        UiTheme.CreateLabel(box, title, 16, Primary, UiTheme.SansBold, clipText: false);
+        AddNoteLabel(box, subtitle, 11, subtitleColor ?? Secondary);
+    }
+
+    private static VBoxContainer MakeSectionCard(VBoxContainer parent, string title, Color accent, string? subtitle = null)
+    {
+        var card = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        card.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeBox(UiTheme.SurfaceRaised, UiTheme.BorderSubtle, UiTheme.RadiusCard, 12, 10));
+        parent.AddChild(card);
+
+        var body = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        body.AddThemeConstantOverride("separation", 8);
+        card.AddChild(body);
+
+        var head = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        head.AddThemeConstantOverride("separation", 8);
+        body.AddChild(head);
+        UiTheme.CreateLabel(head, title, 13, accent, UiTheme.SansSemiBold, expandX: false, clipText: false);
+        if (!string.IsNullOrEmpty(subtitle))
+        {
+            AddNoteLabel(body, subtitle, 11, Secondary);
+        }
+        return body;
+    }
+
+    private static Button MakeVariantButton(string text, UiButtonVariant variant, Color accent, Vector2 minimumSize)
+    {
+        var button = new Button
+        {
+            Text = text,
+            CustomMinimumSize = minimumSize,
+            FocusMode = FocusModeEnum.None,
+        };
+        UiTheme.StyleButton(button, variant, accent, padX: 10, padY: 5);
+        return button;
     }
 
     private static SpinBox MakeSpin(double min, double max, double step, string suffix)
@@ -2316,63 +2466,14 @@ public partial class SettingsPanel : Control
         UpdateDialogRect();
     }
 
-    private static StyleBoxFlat MakePanelStyle(Color accent)
-    {
-        var style = new StyleBoxFlat
-        {
-            BgColor = Glass,
-            BorderColor = new Color(accent, 0.82f),
-            ShadowColor = new Color(0, 0, 0, 0.42f),
-            ShadowSize = 14,
-            ShadowOffset = new Vector2(0, 5),
-            CornerRadiusTopLeft = 14,
-            CornerRadiusTopRight = 14,
-            CornerRadiusBottomLeft = 14,
-            CornerRadiusBottomRight = 14,
-            ContentMarginLeft = 12,
-            ContentMarginTop = 10,
-            ContentMarginRight = 12,
-            ContentMarginBottom = 10,
-        };
-        style.SetBorderWidthAll(1);
-        return style;
-    }
-
-    private static StyleBoxFlat MakeInputStyle(Color background, Color border)
-    {
-        var style = new StyleBoxFlat
-        {
-            BgColor = background,
-            BorderColor = new Color(border, 0.80f),
-            CornerRadiusTopLeft = 6,
-            CornerRadiusTopRight = 6,
-            CornerRadiusBottomLeft = 6,
-            CornerRadiusBottomRight = 6,
-            ContentMarginLeft = 8,
-            ContentMarginTop = 5,
-            ContentMarginRight = 8,
-            ContentMarginBottom = 5,
-        };
-        style.SetBorderWidthAll(1);
-        return style;
-    }
-
     private static void ApplyButtonTheme(Button button, Color accent)
     {
-        button.AddThemeColorOverride("font_color", Primary);
-        button.AddThemeColorOverride("font_hover_color", accent);
-        button.AddThemeColorOverride("font_pressed_color", accent);
-        button.AddThemeStyleboxOverride("normal", MakeInputStyle(GlassRaised, Border));
-        button.AddThemeStyleboxOverride("hover", MakeInputStyle(new Color(0.15f, 0.22f, 0.32f, 0.94f), accent));
-        button.AddThemeStyleboxOverride("pressed", MakeInputStyle(new Color(0.18f, 0.26f, 0.36f, 0.98f), accent));
+        UiTheme.StyleButton(button, UiButtonVariant.Secondary, accent, padX: 10, padY: 5);
     }
 
     private static void ApplySpinTheme(SpinBox spin)
     {
-        spin.AddThemeColorOverride("font_color", Primary);
-        spin.AddThemeColorOverride("font_uneditable_color", Secondary);
-        spin.AddThemeStyleboxOverride("normal", MakeInputStyle(GlassRaised, Border));
-        spin.AddThemeStyleboxOverride("read_only", MakeInputStyle(new Color(0.05f, 0.07f, 0.11f, 0.7f), Border));
+        ApplyLineEditTheme(spin.GetLineEdit());
     }
 
     private static void ApplyOptionTheme(OptionButton option)
@@ -2384,9 +2485,11 @@ public partial class SettingsPanel : Control
     private static void ApplyLineEditTheme(LineEdit line)
     {
         line.AddThemeColorOverride("font_color", Primary);
-        line.AddThemeColorOverride("font_placeholder_color", new Color(Secondary, 0.75f));
-        line.AddThemeStyleboxOverride("normal", MakeInputStyle(GlassRaised, Border));
-        line.AddThemeStyleboxOverride("focus", MakeInputStyle(new Color(0.12f, 0.19f, 0.28f, 0.96f), Blue));
+        line.AddThemeColorOverride("font_placeholder_color", Muted);
+        line.AddThemeColorOverride("font_uneditable_color", Secondary);
+        line.AddThemeStyleboxOverride("normal", UiTheme.MakeBox(UiTheme.SurfaceInset, UiTheme.BorderDefault, UiTheme.RadiusControl, 8, 5));
+        line.AddThemeStyleboxOverride("focus", UiTheme.MakeBox(UiTheme.SurfaceRaised, Blue, UiTheme.RadiusControl, 8, 5));
+        line.AddThemeStyleboxOverride("read_only", UiTheme.MakeBox(UiTheme.SurfaceDisabled, UiTheme.BorderSubtle, UiTheme.RadiusControl, 8, 5));
     }
 
     private static void ApplyCheckButtonTheme(CheckButton check)
