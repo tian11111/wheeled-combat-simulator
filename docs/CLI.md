@@ -13,6 +13,11 @@
 | `--controller-them <cmd>` | 内置 FSM | 对手外部策略进程命令 |
 | `--builtin-us <id>` | 跟随场景 | 覆盖我方场景内置策略（`builtin\|mbri\|aggressor\|rusher\|guardian`），与 `--controller-us` 互斥 |
 | `--builtin-them <id>` | 跟随场景 | 覆盖对手场景内置策略（`builtin\|mbri\|aggressor\|rusher\|guardian`），与 `--controller-them` 互斥 |
+| `--obs-mode-us` / `--obs-mode-them` | `privileged` | 分角色观测隔离：`privileged`（默认全真值）或 `realistic`（严格剥离 `opponent`/`objects` 与自车绝对坐标） |
+| `--camera-us` / `--camera-them` | `off` | 分角色确定性模拟车载相机：`off\|mbri_yolo8\|fast_cam15\|ideal_pinhole`（含 2D 遮挡、帧率延迟与噪声） |
+| `--odom-us` / `--odom-them` | `none` | 分角色相对本地运动传感：`none\|wheel_odom\|wheel_odom_imu`（相对出发/重启原点，不泄全局坐标） |
+| `--dr <preset>` | `off` | 确定性领域随机化档位：`off\|mild\|heavy`（与 `--dr-config` 互斥；非法值退出 2） |
+| `--dr-config <json>` | — | 自定义领域随机化区间配置文件（含摩擦/质量/跑偏/传感偏置/延迟/开局微扰，与 `--dr` 互斥） |
 | `--timeout-ms <ms>` | 100 | 策略单帧响应截止时间 |
 | `--events` | 关 | 逐条打印事件日志（`batch` 不支持，其 stdout 固定为 JSONL） |
 | `--out <path>` | — | `replay-record` 输出文件；`batch` 的结果文件（原子替换） |
@@ -57,6 +62,12 @@ dotnet run --project src/Sim.Cli -- match --seed 42
 dotnet run --project src/Sim.Cli -- match --seeds 1,2,3,4,5 --events
 dotnet run --project src/Sim.Cli -- match --seed 42 \
   --controller-us "python controllers/example_controller.py"
+
+# 纯感知外部策略（非特权观测 + 模拟车载相机 + 相对里程计/IMU + 轻度 DR）
+dotnet run --project src/Sim.Cli -- match --seed 42 \
+  --controller-us "python -X utf8 controllers/realistic_example_controller.py" \
+  --builtin-them guardian \
+  --obs-mode-us realistic --camera-us mbri_yolo8 --odom-us wheel_odom_imu --dr mild
 ```
 
 输出每种子一行（步数、比分、结束原因、fault、判罚），多种子时附胜负汇总。
@@ -145,7 +156,7 @@ dotnet run --project src/Sim.Cli -- batch --seeds 1,2,3,4 --parallelism 4 \
 | `--record-on <triggers>` | 关 | 条件自动录回放（逗号组合：`loss,fault,drop,all`；必须配套 `--replay-dir`） |
 | `--replay-dir <dir>` | — | 自动落盘 `sim-replay-v1` 的目录；触发时原子写入 `seed-<S>-idx-<I>-<reason>.json`，并在该行结果附加加性字段 `replayPath`（未启用时不输出） |
 
-需要一键对比“我方策略 vs 全部内置陪练池 × 红蓝换边 × 多 seed”并汇总 Markdown/JSON 报告时，可直接使用仓库配套脚本 `tools/gauntlet/run_gauntlet.py`（见 `tools/gauntlet/README.md`）。
+需要一键对比“我方策略 vs 全部内置陪练池 × 红蓝换边 × 多 seed × DR × 多硬件选型矩阵（`--hardware-matrix`）”并汇总 Markdown/JSON 报告时，可直接使用仓库配套脚本 `tools/gauntlet/run_gauntlet.py`（见 `tools/gauntlet/README.md`）。当启用 `--dr` / `--dr-config` 时，每个完成行会加性附带 `drPreset` 与 `drSummary`，且 `--record-on` 落盘的 `sim-replay-v1` 包含派生后的完整场景（含 MuJoCo 轮地摩擦缩放），可直接 100% 通过 `replay-check`。
 
 预检在**任何 worker/controller 启动之前**完成（seeds、scenario 读取 + `Validate()`、
 duration/timeout/parallelism 数值、`--out` 可写性）；任何非法输入返回 `2`、只写

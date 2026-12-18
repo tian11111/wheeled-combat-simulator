@@ -34,6 +34,8 @@ public static class DesktopSettingsDiff
             && BlockLayoutEqual(left.BlockLayout, right.BlockLayout)
             && MatchOverridesEqual(left.MatchOverrides, right.MatchOverrides)
             && DevContactEqual(left.DevContact, right.DevContact)
+            && (left.DomainRandomizationPreset ?? Sim.Protocol.DomainRandomizationPresets.Off)
+                == (right.DomainRandomizationPreset ?? Sim.Protocol.DomainRandomizationPresets.Off)
             // 批3 R3.1: 小车设置 (含传感器覆盖) 也改对局结果, 必须计入; 缺省档两边
             // 都是默认 VehicleSettings/new 语义 = 相等, 老配置行为不变。
             && VehicleEqual(left.Vehicle, right.Vehicle);
@@ -122,5 +124,11 @@ public static class DesktopSettingsDiff
     private static bool ControllerEqual(ControllerProfile? left, ControllerProfile? right)
         => left?.Mode == right?.Mode
             && left?.Command == right?.Command
-            && left?.TimeoutMs == right?.TimeoutMs;
+            && left?.TimeoutMs == right?.TimeoutMs
+            && (left?.ObservationMode ?? Sim.Protocol.ObservationModes.Privileged)
+                == (right?.ObservationMode ?? Sim.Protocol.ObservationModes.Privileged)
+            && (left?.CameraPreset ?? Sim.Protocol.CameraPresets.Off)
+                == (right?.CameraPreset ?? Sim.Protocol.CameraPresets.Off)
+            && (left?.LocalMotionMode ?? Sim.Protocol.LocalMotionModes.None)
+                == (right?.LocalMotionMode ?? Sim.Protocol.LocalMotionModes.None);
 }

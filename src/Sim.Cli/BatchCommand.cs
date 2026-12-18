@@ -105,15 +105,21 @@ internal static class BatchCommand
             // across workers) and overrides the seed. Duration is already
             // baked into the canonical payload.
             var scenario = ProtocolJson.Deserialize<Scenario>(canonicalScenario) with { Seed = seed };
+            DomainRandomizationSummary? drSummary = null;
+            if (settings.ResolvedDrConfig is { } drConfig)
+            {
+                (scenario, drSummary) = DomainRandomizer.Apply(scenario, drConfig, seed, index);
+            }
             var result = MatchRunner.Run(scenario, new MatchRunner.Options
             {
                 ControllerUs = settings.ControllerUs,
                 ControllerThem = settings.ControllerThem,
                 TimeoutMs = settings.TimeoutMs,
                 Events = false, // stdout is JSONL-only; full event text stays on match/replay-record
+                DomainRandomization = drSummary,
             });
             var replayPath = MaybeWriteReplay(index, scenario, result, settings.RecordTriggers, replayDir);
-            return ProjectCompleted(index, scenario.Id, result, replayPath);
+            return ProjectCompleted(index, scenario.Id, result, replayPath, drSummary);
         }
         catch (MatchRunner.ControllerStartException ex)
         {
@@ -182,7 +188,7 @@ internal static class BatchCommand
     }
 
     private static BatchMatchResult ProjectCompleted(int index, string scenarioId,
-        MatchRunner.MatchRunResult result, string? replayPath)
+        MatchRunner.MatchRunResult result, string? replayPath, DomainRandomizationSummary? drSummary)
         => new()
         {
             InputIndex = index,
@@ -203,6 +209,8 @@ internal static class BatchCommand
             PhysicsBackend = result.Header.PhysicsBackend,
             PhysicsModelSha256 = result.Header.PhysicsModelSha256,
             ReplayPath = replayPath,
+            DrPreset = drSummary?.Preset,
+            DrSummary = drSummary,
         };
 
     private static BatchMatchResult FailedRow(int index, long seed, string kind, string message)
@@ -266,6 +274,7 @@ internal static class BatchCommand
             scenario = scenario with { Field = scenario.Field with { MatchDuration = duration } };
         }
         scenario = Program.ApplyBuiltinOverrides(scenario, settings.BuiltinUs, settings.BuiltinThem);
+        scenario = settings.Perception.ApplyPerceptionOverrides(scenario);
         var errors = scenario.Validate().ToList();
         if (errors.Count > 0)
         {
@@ -407,6 +416,10 @@ internal static class BatchCommand
 
         public string? BuiltinThem { get; init; }
 
+        public PerceptionCliOptions Perception { get; init; } = new();
+
+        public DomainRandomizationConfig? ResolvedDrConfig { get; init; }
+
         public double TimeoutMs { get; init; } = 100;
 
         public int Parallelism { get; init; }
@@ -422,6 +435,10 @@ internal static class BatchCommand
     [
         "--seed", "--seeds", "--scenario", "--duration", "--controller-us",
         "--controller-them", "--builtin-us", "--builtin-them",
+        "--obs-mode-us", "--obs-mode-them",
+        "--camera-us", "--camera-them",
+        "--odom-us", "--odom-them",
+        "--dr", "--dr-config",
         "--timeout-ms", "--parallelism", "--out",
         "--record-on", "--replay-dir", "--help", "-h",
     ];
@@ -524,6 +541,12 @@ internal static class BatchCommand
             return (null, builtinErr, false);
         }
 
+        var perception = PerceptionCliOptions.FromLookup(k => values.GetValueOrDefault(k));
+        if (perception.ValidateAndResolve(out var resolvedDr) is { } perceptionErr)
+        {
+            return (null, perceptionErr, false);
+        }
+
         var recordTriggers = new HashSet<string>(StringComparer.Ordinal);
         var hasRecordOn = values.TryGetValue("--record-on", out var recordOnRaw);
         var hasReplayDir = values.TryGetValue("--replay-dir", out var replayDirRaw);
@@ -561,6 +584,8 @@ internal static class BatchCommand
             ControllerThem = controllerThem,
             BuiltinUs = builtinUs,
             BuiltinThem = builtinThem,
+            Perception = perception,
+            ResolvedDrConfig = resolvedDr,
             TimeoutMs = timeoutMs,
             Parallelism = parallelism,
             Out = values.GetValueOrDefault("--out"),
@@ -629,6 +654,14 @@ internal static class BatchCommand
               --out <path>               结果文件 (同目录临时文件 + 原子替换); 缺省写 stdout
               --record-on <triggers>     条件自动录回放 (逗号组合: loss,fault,drop,all; 需配套 --replay-dir)
               --replay-dir <dir>         自动落盘 sim-replay-v1 文件的目录 (触发时结果行附加 replayPath)
+              --obs-mode-us/--obs-mode-them <privileged|realistic>
+                                         分角色观测隔离模式 (realistic 严格剥离全局真值)
+              --camera-us/--camera-them <off|mbri_yolo8|fast_cam15|ideal_pinhole>
+                                         分角色确定性模拟车载相机预设
+              --odom-us/--odom-them <none|wheel_odom|wheel_odom_imu>
+                                         分角色相对里程计/IMU 预设 (绝不泄漏全局坐标)
+              --dr <off|mild|heavy>      确定性领域随机化档位 (与 --dr-config 互斥)
+              --dr-config <json>         自定义领域随机化区间配置文件
 
             输出:
               每个输入种子一行 sim-batch-result-v1 JSON, 按输入顺序排列;

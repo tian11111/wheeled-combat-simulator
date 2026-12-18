@@ -77,13 +77,20 @@ public partial class SettingsPanel : Control
     private OptionButton? _usMode;
     private LineEdit? _usCommand;
     private SpinBox? _usTimeout;
+    private OptionButton? _usObsMode;
+    private OptionButton? _usCameraPreset;
+    private OptionButton? _usLocalMotion;
     private Button? _usPreflight;
     private Label? _usPreflightResult;
     private OptionButton? _themMode;
     private LineEdit? _themCommand;
     private SpinBox? _themTimeout;
+    private OptionButton? _themObsMode;
+    private OptionButton? _themCameraPreset;
+    private OptionButton? _themLocalMotion;
     private Button? _themPreflight;
     private Label? _themPreflightResult;
+    private OptionButton? _drPreset;
     private Button? _restore;
     private OptionButton? _matchBackend;
     private LineEdit? _matchScenarioPath;
@@ -842,6 +849,20 @@ public partial class SettingsPanel : Control
         var scroll = MakeScrollPage("SimulationParameters", out var root);
         AddPageHeading(root, "仿真参数覆盖",
             "只保存你明确修改的参数；“自动”表示沿用 Sim.Core 默认值。实验性参数用于标定和回放复现，请谨慎使用。");
+
+        var drCard = MakeSectionCard(root, "领域随机化（Domain Randomization）", Green,
+            "开局前按种子确定性派生动力学、传感偏置、左右轮跑偏与开局微扰");
+        var drRow = new HBoxContainer();
+        drRow.AddThemeConstantOverride("separation", 10);
+        drCard.AddChild(drRow);
+        AddLabel(drRow, "DR 档位", 12, Secondary, new Vector2(72, 0));
+        _drPreset = MakeOption(
+            ("关闭（确定性默认，逐位不变）", DomainRandomizationPresets.Off),
+            ("轻度（比赛日摩擦/灯光/跑偏微扰）", DomainRandomizationPresets.Mild),
+            ("严酷（强参数漂移与延迟压测）", DomainRandomizationPresets.Heavy));
+        _drPreset.TooltipText = "开启后每局按当前 seed 确定性派生扰动场景（含 MuJoCo 轮地摩擦缩放），落盘回放可 100% 复现。";
+        drRow.AddChild(_drPreset);
+
         AddParameterGroup(root, "常用", "比赛判定、传感器与恢复相关", Blue);
         AddParameterGroup(root, "高级", "堵转、摩擦、碰撞与登台门控", Yellow);
         AddDevSection(root);
@@ -926,8 +947,9 @@ public partial class SettingsPanel : Control
             "档位说明：内置提供「内置 FSM / 内置 MBri / 3 档陪练（激进推人、极速清块、稳健守台）」；"
             + "「外部全赛程（Manual）」在 legacy 与 mujoco 场景下对双方完全对称可用；"
             + "「外部 RL 展演（SCORE_BLOCK）」仅我方可用且只在 physics.backend=mujoco 场景启用（legacy 场景回退内置 FSM，展演非门禁、不写回放）。"
+            + "感知隔离：选择「非特权 (realistic)」会严格剥离全局坐标/对手/方块真值，仅透传原始传感、可选模拟车载相机与相对里程计/IMU（按 F3 可在 3D 场地实时查看相机视锥与检出）。"
             + "应用设置时自动对双方外部进程对称预检；确定性启动/协议失败单边回退，首帧加载超时保留并告警（RL 模型建议超时 ≥ 5000 ms）。"
-            + "子进程默认以仓库根为工作目录（与 CLI 写法完全一致，如 python controllers/example_controller.py；旧版 ../ 写法自动兼容并提示）。",
+            + "子进程默认以仓库根为工作目录（与 CLI 写法完全一致，如 python controllers/realistic_example_controller.py；旧版 ../ 写法自动兼容并提示）。",
             11, Yellow);
         root.AddChild(new Control { SizeFlagsVertical = SizeFlags.ExpandFill });
         return scroll;
@@ -991,6 +1013,34 @@ public partial class SettingsPanel : Control
             mode.ItemSelected += _ => UpdateUsControllerPlaceholder();
         }
 
+        // 感知与模拟硬件行（非特权观测 / 模拟车载相机 / 相对里程计与 IMU）
+        var perceptionRow = new HBoxContainer();
+        perceptionRow.AddThemeConstantOverride("separation", 6);
+        root.AddChild(perceptionRow);
+        AddLabel(perceptionRow, "观测", 11, Secondary, new Vector2(30, 0));
+        var obsMode = MakeOption(
+            ("特权真值", ObservationModes.Privileged),
+            ("非特权 (realistic)", ObservationModes.Realistic));
+        obsMode.TooltipText = "非特权模式严格剥离 opponent / objects / 自车绝对坐标，防止外部策略误读上帝真值。";
+        perceptionRow.AddChild(obsMode);
+
+        AddLabel(perceptionRow, "相机", 11, Secondary, new Vector2(30, 0));
+        var cameraPreset = MakeOption(
+            ("关闭", CameraPresets.Off),
+            ("MBri 8fps", CameraPresets.MbriYolo8),
+            ("快机 15fps", CameraPresets.FastCam15),
+            ("理想针孔", CameraPresets.IdealPinhole));
+        cameraPreset.TooltipText = "确定性模拟前视相机（含 FOV、2D 遮挡、帧率延迟、噪声与漏检）；按 F3 可在 3D 视口查看视锥与检出。";
+        perceptionRow.AddChild(cameraPreset);
+
+        AddLabel(perceptionRow, "里程计", 11, Secondary, new Vector2(42, 0));
+        var localMotion = MakeOption(
+            ("关闭", LocalMotionModes.None),
+            ("轮式里程计", LocalMotionModes.WheelOdom),
+            ("里程计+IMU", LocalMotionModes.WheelOdomImu));
+        localMotion.TooltipText = "相对出发/重启点的带打滑里程计与可选陀螺仪（绝不泄漏全局坐标）。";
+        perceptionRow.AddChild(localMotion);
+
         // 发令前预检: 用正式比赛相同的桥语义做一次启动+握手+回收,
         // 让"命令不可执行/不应答"在开赛前暴露, 而不是赛后 fault。
         var preflightRow = new HBoxContainer();
@@ -1000,13 +1050,16 @@ public partial class SettingsPanel : Control
         preflight.TooltipText = "启动一次外部控制器并等待单帧应答, 校验命令与协议; 预检进程随即回收";
         preflightRow.AddChild(preflight);
         var preflightResult = AddNoteLabel(preflightRow, "", 11, Secondary);
-        preflight.Pressed += () => RequestPreflight(role, mode, command, timeout);
+        preflight.Pressed += () => RequestPreflight(role, mode, command, timeout, obsMode, cameraPreset, localMotion);
 
         if (role == RoleNames.Us)
         {
             _usMode = mode;
             _usCommand = command;
             _usTimeout = timeout;
+            _usObsMode = obsMode;
+            _usCameraPreset = cameraPreset;
+            _usLocalMotion = localMotion;
             _usPreflight = preflight;
             _usPreflightResult = preflightResult;
         }
@@ -1015,6 +1068,9 @@ public partial class SettingsPanel : Control
             _themMode = mode;
             _themCommand = command;
             _themTimeout = timeout;
+            _themObsMode = obsMode;
+            _themCameraPreset = cameraPreset;
+            _themLocalMotion = localMotion;
             _themPreflight = preflight;
             _themPreflightResult = preflightResult;
         }
@@ -1033,7 +1089,8 @@ public partial class SettingsPanel : Control
             : SettingsText.ControllerCommandPlaceholderUs;
     }
 
-    private void RequestPreflight(string role, OptionButton mode, LineEdit command, SpinBox timeout)
+    private void RequestPreflight(string role, OptionButton mode, LineEdit command, SpinBox timeout,
+        OptionButton? obsMode, OptionButton? cameraPreset, OptionButton? localMotion)
     {
         // 内置档 (FSM/MBri) 无子进程可预检: 直接给出说明, 不启动空命令。
         // 档位取义按 id (批4 R4.5), 下标只表示 UI 顺序。
@@ -1058,12 +1115,7 @@ public partial class SettingsPanel : Control
         {
             return;
         }
-        var profile = new ControllerProfile
-        {
-            Mode = modeId,
-            Command = command.Text.Trim(),
-            TimeoutMs = timeout.Value,
-        };
+        var profile = ReadController(mode, command, timeout, obsMode, cameraPreset, localMotion);
         var repoRoot = _repoRoot;
         SetPreflightBusy(true);
         var result = role == RoleNames.Us ? _usPreflightResult : _themPreflightResult;
@@ -1284,9 +1336,13 @@ public partial class SettingsPanel : Control
                 input.Editable = !automatic.ButtonPressed;
             }
         }
-        LoadController(settings.UsController, _usMode, _usCommand, _usTimeout);
-        LoadController(settings.ThemController, _themMode, _themCommand, _themTimeout);
+        LoadController(settings.UsController, _usMode, _usCommand, _usTimeout, _usObsMode, _usCameraPreset, _usLocalMotion);
+        LoadController(settings.ThemController, _themMode, _themCommand, _themTimeout, _themObsMode, _themCameraPreset, _themLocalMotion);
         UpdateUsControllerPlaceholder();
+        if (_drPreset is not null)
+        {
+            SelectById(_drPreset, settings.DomainRandomizationPreset ?? DomainRandomizationPresets.Off);
+        }
 
         // 批2 比赛/场景页 + 高级折叠区: 缺省档显示"跟随/全开", 不写新字段。
         var match = settings.MatchOverrides ?? new MatchOverrides();
@@ -1331,7 +1387,7 @@ public partial class SettingsPanel : Control
     }
 
     private static void LoadController(ControllerProfile? profile, OptionButton? mode,
-        LineEdit? command, SpinBox? timeout)
+        LineEdit? command, SpinBox? timeout, OptionButton? obsMode, OptionButton? cameraPreset, OptionButton? localMotion)
     {
         profile ??= new ControllerProfile();
         // 档位取义按 id (批4 R4.5): 下标只表示 UI 顺序。
@@ -1344,6 +1400,9 @@ public partial class SettingsPanel : Control
         {
             timeout.Value = profile.TimeoutMs;
         }
+        SelectById(obsMode, profile.ObservationMode ?? ObservationModes.Privileged);
+        SelectById(cameraPreset, profile.CameraPreset ?? CameraPresets.Off);
+        SelectById(localMotion, profile.LocalMotionMode ?? LocalMotionModes.None);
     }
 
     private void ApplyDraft()
@@ -1408,11 +1467,12 @@ public partial class SettingsPanel : Control
                 ProcessCommand = _visionProcessCommand?.Text.Trim() ?? "",
                 MaxAgeMs = _visionMaxAge?.Value ?? LiveVisionBridge.DefaultMaxAgeMs,
             },
-            UsController = ReadController(_usMode, _usCommand, _usTimeout),
-            ThemController = ReadController(_themMode, _themCommand, _themTimeout),
+            UsController = ReadController(_usMode, _usCommand, _usTimeout, _usObsMode, _usCameraPreset, _usLocalMotion),
+            ThemController = ReadController(_themMode, _themCommand, _themTimeout, _themObsMode, _themCameraPreset, _themLocalMotion),
             // 批2: 全跟随/全开 = null (不落盘新字段, 与老配置逐位等价)。
             MatchOverrides = ReadMatchOverridesDraft(),
             DevContact = ReadDevContactDraft(),
+            DomainRandomizationPreset = ReadDrPresetDraft(),
         };
         var errors = draft.Validate().ToArray();
         if (errors.Length > 0)
@@ -1427,13 +1487,28 @@ public partial class SettingsPanel : Control
         RobotModelsApplied?.Invoke(ReadRobotModelsDraft());
     }
 
-    private static ControllerProfile ReadController(OptionButton? mode, LineEdit? command, SpinBox? timeout)
-        => new()
+    private static ControllerProfile ReadController(OptionButton? mode, LineEdit? command, SpinBox? timeout,
+        OptionButton? obsMode, OptionButton? cameraPreset, OptionButton? localMotion)
+    {
+        var obs = GetSelectedId(obsMode, ObservationModes.Privileged);
+        var cam = GetSelectedId(cameraPreset, CameraPresets.Off);
+        var lm = GetSelectedId(localMotion, LocalMotionModes.None);
+        return new ControllerProfile
         {
             Mode = GetSelectedId(mode, ControllerModes.BuiltIn),
             Command = command?.Text.Trim() ?? "",
             TimeoutMs = timeout?.Value ?? 100,
+            ObservationMode = obs == ObservationModes.Privileged ? null : obs,
+            CameraPreset = cam == CameraPresets.Off ? null : cam,
+            LocalMotionMode = lm == LocalMotionModes.None ? null : lm,
         };
+    }
+
+    private string? ReadDrPresetDraft()
+    {
+        var preset = GetSelectedId(_drPreset, DomainRandomizationPresets.Off);
+        return preset == DomainRandomizationPresets.Off ? null : preset;
+    }
 
     /// <summary>
     /// 比赛/场景覆盖 draft: 全跟随 = null (不落盘新字段, 老配置/旧 bundle 语义逐位不变)。

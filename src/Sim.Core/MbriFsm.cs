@@ -121,11 +121,14 @@ public sealed class MbriFsmController
     private string _loggedReason = "";
 
     /// <summary>
-    /// P2 视觉源（由 MatchEngine 对 mbri 场景接线）：ObjectSet 真值 → 投影帧
-    /// （特权观测，披露见 <see cref="MbriVisionProjector"/>）。null = 视觉未接线
-    /// （hunt 视为视觉无效帧，probe 视为 stale 摘要）。
+    /// P2 视觉源（由 MatchEngine 对 mbri 场景接线）：默认 ObjectSet 真值投影
+    /// （特权观测，披露见 <see cref="MbriVisionProjector"/>），当车辆配置了模拟相机时
+    /// 改为消费 <c>SimulatedCameraRuntime</c>（披露标注为 <c>simulated-camera</c>）。
     /// </summary>
     public Func<RobotRuntime, long, MbriVisionFrame?>? VisionSource { get; set; }
+
+    /// <summary>事件流视觉来源披露标签（默认 "privileged-truth"，接入模拟相机时为 "simulated-camera"）。</summary>
+    public string VisionDisclosureTag { get; set; } = "privileged-truth";
 
     /// <summary>Mbri 内部状态名（IDLE/START_REVERSE/巡台九态/reentry 十态；真车字符串语义）。</summary>
     public string MbriState { get; private set; } = "IDLE";
@@ -427,7 +430,7 @@ public sealed class MbriFsmController
                     badOffsetX = result.BadOffsetX,
                     nearDirection = result.NearDirection,
                     goodLocked = result.GoodLocked,
-                    vision = "privileged-truth",
+                    vision = VisionDisclosureTag,
                     tick,
                 });
             _loggedState = result.State;
@@ -463,7 +466,7 @@ public sealed class MbriFsmController
                     slow = result.Slow,
                     visionCount = result.VisionCount,
                     visionVerdict = result.VisionVerdict,
-                    vision = "privileged-truth",
+                    vision = VisionDisclosureTag,
                     tick,
                 });
             _loggedState = result.State;
@@ -482,10 +485,12 @@ public sealed class MbriFsmController
             return;
         }
         _visionPrivilegeDisclosed = true;
-        Log(EventKind.Fsm, r,
-            "[mbri] 视觉输入披露: hunt/probe 视觉=ObjectSet 真值投影（特权观测：引擎已知块位/类别/在台状态；" +
-            "无遮挡/噪声/漏检建模；置信度常数 0.9；详见 MbriVisionProjector 头注释）",
-            new { vision = "privileged-truth", disclosure = true, tick });
+        var msg = VisionDisclosureTag == "simulated-camera"
+            ? "[mbri] 视觉输入披露: hunt/probe 视觉=确定性模拟车载相机（含视场/2D遮挡/帧率延迟/噪声/漏检建模，无真值坐标直读）"
+            : "[mbri] 视觉输入披露: hunt/probe 视觉=ObjectSet 真值投影（特权观测：引擎已知块位/类别/在台状态；" +
+              "无遮挡/噪声/漏检建模；置信度常数 0.9；详见 MbriVisionProjector 头注释）";
+        Log(EventKind.Fsm, r, msg,
+            new { vision = VisionDisclosureTag, disclosure = true, tick });
     }
 
     /// <summary>

@@ -70,6 +70,7 @@ public static class DesktopFastReplay
         ContactResolveOptions? contactOptions = null,
         string? repoRoot = null,
         int maxTicks = MaxTicks,
+        DomainRandomizationSummary? domainRandomization = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scenario);
@@ -80,6 +81,7 @@ public static class DesktopFastReplay
         }
 
         using var engine = MatchEngineHost.Create(scenario, visionFactory?.Invoke(), contactOptions);
+        engine.DomainRandomization = domainRandomization;
         ExternalControllerBridge? usBridge = null;
         ExternalControllerBridge? themBridge = null;
         try

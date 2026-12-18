@@ -1167,6 +1167,23 @@ public sealed class PhysicsWorld : IPhysicsBackend
 
     // ---------- motion ----------
 
+    /// <summary>
+    /// Shared chassis steering-pull / left-right motor mismatch bias (rad/s).
+    /// Scales proportionally with commanded forward/reverse speed so zero-command standstill
+    /// has strictly zero drift; returns 0 when TurnBias is null/0 (bit-identical default path).
+    /// Used by both <see cref="PhysicsWorld"/> and MuJoCo backend.
+    /// </summary>
+    public static double DriveBiasOmega(RobotRuntime robot)
+    {
+        var bias = robot.Vehicle.TurnBias ?? 0.0;
+        if (bias == 0.0 || Math.Abs(robot.CmdV) <= 1e-6)
+        {
+            return 0.0;
+        }
+        var ratio = Js.Clamp(robot.CmdV / Math.Max(0.05, robot.Vehicle.MaxSpeed), -1.0, 1.0);
+        return bias * ratio;
+    }
+
     /// <summary>轮式驱动动力学: 纵向 accelK 收敛 + 侧向 latFrictionK 衰减 + 打转叠加。</summary>
     private void MotionFor(RobotRuntime r, double dt, bool applyLatency)
     {
@@ -1187,6 +1204,11 @@ public sealed class PhysicsWorld : IPhysicsBackend
         var spin = r.SpinOmega;
         var vCmd = r.CmdV;
         var wCmd = r.CmdW;
+        var biasW = DriveBiasOmega(r);
+        if (biasW != 0.0)
+        {
+            wCmd += biasW;
+        }
 
         var kAcc = 1 - Math.Exp(-(vehicle.AccelK != 0 ? vehicle.AccelK : 12) * dt);
         var latF = Math.Exp(-(vehicle.LatFrictionK != 0 ? vehicle.LatFrictionK : 8) * dt);

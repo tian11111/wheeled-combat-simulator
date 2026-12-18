@@ -302,3 +302,12 @@ Sim.Tests(链接 godot/src/SnapshotView.cs 做无 Godot 回归)
   满 duty 稳态偏航 **2.557 rad/s**、四航向极差 0.000 rad/s、2 s 推块 0.544 m，v2 官方场景双默认 FSM 7/7 种子稳定产 `BlockScore`）；
   `MujocoPhysicsBackend` 已放开支持 `0..Scenario.MaxBlocks`（12 块）；v2 `V2ModelSha256` 纳入各向异性标签（v1 `V1ModelSha256` 逐位不变）；
   `fidelity.json` 仍不因工程初值标定晋升；legacy 零改动（`replay-check replays/seed-42.json` 逐位 PASS）。
+
+## 非特权模拟感知与领域随机化契约（12-17 包 3）
+
+- 改动非特权观测剥离（`ObservationModes.Realistic`）、模拟车载相机（`SimulatedCameraRuntime`）、相对里程计/IMU（`LocalMotionRuntime`）、
+  领域随机化派生器（`DomainRandomizer`）、`TurnBias`/`GrayBias`/`IrBias` 或 MuJoCo `Wheel*FrictionScale` 前，先读
+  [realistic-perception-and-dr-contract.md](./realistic-perception-and-dr-contract.md)。
+- 速记：新字段全加性可空，默认路径线格式、`Mulberry32`、`V1/V2ModelSha256` 与 `replays/seed-42.json` 逐位不变；
+  相机/里程计/DR 全走独立 `Mix32` 随机流；DR 经 `Scenario → Scenario` 派生并把 MuJoCo 摩擦缩放写入 `PhysicsSpec` 保证回放 100% 复现；
+  全部预设属工程模型，不晋升 `fidelity.json`。

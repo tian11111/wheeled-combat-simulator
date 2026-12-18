@@ -74,6 +74,15 @@ public sealed record ControllerProfile
 
     public double TimeoutMs { get; init; } = 100;
 
+    /// <summary>分角色观测隔离模式（null/privileged = 特权真值；realistic = 严格剥离全局真值）。</summary>
+    public string? ObservationMode { get; init; }
+
+    /// <summary>分角色模拟车载相机预设（null/off = 关闭；mbri_yolo8 | fast_cam15 | ideal_pinhole）。</summary>
+    public string? CameraPreset { get; init; }
+
+    /// <summary>分角色相对里程计/IMU 预设（null/none = 关闭；wheel_odom | wheel_odom_imu）。</summary>
+    public string? LocalMotionMode { get; init; }
+
     public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal)
         || string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
 
@@ -286,6 +295,12 @@ public sealed record DesktopSettings
     /// </summary>
     public DevContact? DevContact { get; init; }
 
+    /// <summary>
+    /// 确定性领域随机化（DR）档位（null/off = 关闭；mild | heavy）。
+    /// 关闭时原样返回场景，既有比赛与回放身份逐位不变。
+    /// </summary>
+    public string? DomainRandomizationPreset { get; init; }
+
     public VisionSettings Vision { get; init; } = new();
 
     public ControllerProfile UsController { get; init; } = new();
@@ -430,6 +445,27 @@ public sealed record DesktopSettings
             {
                 yield return $"settings: {name}.timeoutMs must be between 1 and 5000.";
             }
+            if (!string.IsNullOrEmpty(profile.ObservationMode)
+                && !ObservationModes.IsKnown(profile.ObservationMode))
+            {
+                yield return $"settings: {name}.observationMode must be 'privileged' or 'realistic'.";
+            }
+            if (!string.IsNullOrEmpty(profile.CameraPreset)
+                && !CameraPresets.CliChoices.Contains(profile.CameraPreset))
+            {
+                yield return $"settings: {name}.cameraPreset must be 'off', 'mbri_yolo8', 'fast_cam15' or 'ideal_pinhole'.";
+            }
+            if (!string.IsNullOrEmpty(profile.LocalMotionMode)
+                && !LocalMotionModes.IsKnown(profile.LocalMotionMode))
+            {
+                yield return $"settings: {name}.localMotionMode must be 'none', 'wheel_odom' or 'wheel_odom_imu'.";
+            }
+        }
+
+        if (!string.IsNullOrEmpty(DomainRandomizationPreset)
+            && !DomainRandomizationPresets.CliPresets.Contains(DomainRandomizationPreset))
+        {
+            yield return "settings: domainRandomizationPreset must be 'off', 'mild' or 'heavy'.";
         }
 
         // 批2 比赛/场景覆盖: 全部可选; 缺省(null/空)通过 = 老配置逐位不变。
@@ -487,6 +523,76 @@ public sealed record DesktopSettings
             vehicles[role] = vehicle with { Controller = controllerProfile.Mode };
         }
         return scenario with { Vehicles = vehicles };
+    }
+
+    /// <summary>
+    /// 把桌面端分角色非特权观测模式、模拟车载相机与相对里程计/IMU 写入场景 vehicles[]。
+    /// 全部为默认档（privileged / off / none）时原样返回同一场景 —— 既有行为逐位不变。
+    /// </summary>
+    public Scenario ApplyPerceptionSelection(Scenario scenario)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        if (scenario.Vehicles is null || scenario.Vehicles.Count == 0)
+        {
+            return scenario;
+        }
+        var usProfile = UsController ?? new ControllerProfile();
+        var themProfile = ThemController ?? new ControllerProfile();
+        if (!HasPerceptionOverride(usProfile) && !HasPerceptionOverride(themProfile))
+        {
+            return scenario;
+        }
+
+        var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
+        foreach (var (role, cp) in new[] { (RoleNames.Us, usProfile), (RoleNames.Them, themProfile) })
+        {
+            if (!HasPerceptionOverride(cp) || !vehicles.TryGetValue(role, out var vehicle) || vehicle is null)
+            {
+                continue;
+            }
+            var updated = vehicle;
+            if (string.Equals(cp.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal))
+            {
+                updated = updated with { ObservationMode = ObservationModes.Realistic };
+            }
+            if (!string.IsNullOrEmpty(cp.CameraPreset)
+                && !string.Equals(cp.CameraPreset, CameraPresets.Off, StringComparison.Ordinal))
+            {
+                updated = updated with { Camera = new SimulatedCameraSpec { Preset = cp.CameraPreset } };
+            }
+            if (!string.IsNullOrEmpty(cp.LocalMotionMode)
+                && !string.Equals(cp.LocalMotionMode, LocalMotionModes.None, StringComparison.Ordinal))
+            {
+                updated = updated with { LocalMotion = new LocalMotionSpec { Mode = cp.LocalMotionMode } };
+            }
+            vehicles[role] = updated;
+        }
+        return scenario with { Vehicles = vehicles };
+    }
+
+    private static bool HasPerceptionOverride(ControllerProfile cp)
+        => string.Equals(cp.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal)
+            || (!string.IsNullOrEmpty(cp.CameraPreset) && !string.Equals(cp.CameraPreset, CameraPresets.Off, StringComparison.Ordinal))
+            || (!string.IsNullOrEmpty(cp.LocalMotionMode) && !string.Equals(cp.LocalMotionMode, LocalMotionModes.None, StringComparison.Ordinal));
+
+    /// <summary>
+    /// 按桌面 DR 档位执行确定性 Scenario -> Scenario 派生（matchIndex=0）。
+    /// 关闭（null/off）时原样返回同一场景与 null 摘要 —— 既有行为逐位不变。
+    /// </summary>
+    public Scenario ApplyDomainRandomization(Scenario scenario, out DomainRandomizationSummary? summary)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        var preset = string.IsNullOrEmpty(DomainRandomizationPreset)
+            ? DomainRandomizationPresets.Off
+            : DomainRandomizationPreset;
+        if (string.Equals(preset, DomainRandomizationPresets.Off, StringComparison.Ordinal))
+        {
+            summary = null;
+            return scenario;
+        }
+        var (derived, drSummary) = DomainRandomizer.Apply(scenario, preset, scenario.Seed, matchIndex: 0);
+        summary = drSummary;
+        return derived;
     }
 
     /// <summary>

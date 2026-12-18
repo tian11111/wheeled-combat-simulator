@@ -321,6 +321,30 @@ public sealed record VehicleProfile
     /// <summary>The real sensor layout of this vehicle.</summary>
     public SensorProfile? Sensors { get; init; }
 
+    /// <summary>
+    /// Controller observation isolation mode (additive; null/omitted = privileged legacy behavior).
+    /// Set to <see cref="ObservationModes.Realistic"/> to strictly strip global truth from Observation.
+    /// </summary>
+    public string? ObservationMode { get; init; }
+
+    /// <summary>Optional deterministic onboard simulated camera specification (null = disabled).</summary>
+    public SimulatedCameraSpec? Camera { get; init; }
+
+    /// <summary>Optional onboard local motion (wheel odometry / IMU) specification (null = disabled).</summary>
+    public LocalMotionSpec? LocalMotion { get; init; }
+
+    /// <summary>
+    /// Optional chassis steering pull / left-right motor mismatch bias (rad/s at full forward speed, [-1, 1]).
+    /// Zero or null keeps legacy/MuJoCo behavior bit-identical; inactive when commanded speed is zero.
+    /// </summary>
+    public double? TurnBias { get; init; }
+
+    /// <summary>Optional additive lighting/calibration DC bias on gray channels ([-200, 200]); null/0 = off.</summary>
+    public double? GrayBias { get; init; }
+
+    /// <summary>Optional additive calibration DC bias on IR channels ([-0.25, 0.25]); null/0 = off.</summary>
+    public double? IrBias { get; init; }
+
     /// <summary>Default profile; mirrors the legacy DEFAULT_VEHICLE (sensors: legacy14).</summary>
     public static VehicleProfile Default { get; } = new()
     {
@@ -385,6 +409,37 @@ public sealed record VehicleProfile
             {
                 yield return $"vehicle profile '{Id}': {error}";
             }
+        }
+
+        if (ObservationMode is not null && !ObservationModes.IsKnown(ObservationMode))
+        {
+            yield return $"vehicle profile '{Id}': observationMode must be '{ObservationModes.Privileged}' or '{ObservationModes.Realistic}', got '{ObservationMode}'.";
+        }
+        if (Camera is not null)
+        {
+            foreach (var error in Camera.Validate())
+            {
+                yield return $"vehicle profile '{Id}': {error}";
+            }
+        }
+        if (LocalMotion is not null)
+        {
+            foreach (var error in LocalMotion.Validate())
+            {
+                yield return $"vehicle profile '{Id}': {error}";
+            }
+        }
+        if (TurnBias is { } turnBias && (!double.IsFinite(turnBias) || turnBias < -1.0 || turnBias > 1.0))
+        {
+            yield return $"vehicle profile '{Id}': turnBias must be in [-1, 1].";
+        }
+        if (GrayBias is { } grayBias && (!double.IsFinite(grayBias) || grayBias < -200 || grayBias > 200))
+        {
+            yield return $"vehicle profile '{Id}': grayBias must be in [-200, 200].";
+        }
+        if (IrBias is { } irBias && (!double.IsFinite(irBias) || irBias < -0.25 || irBias > 0.25))
+        {
+            yield return $"vehicle profile '{Id}': irBias must be in [-0.25, 0.25].";
         }
     }
 

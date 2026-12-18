@@ -32,47 +32,130 @@ public sealed record ControllerPreflightResult(bool Ok, string Message)
 public static class ControllerPreflight
 {
     /// <summary>
-    /// 构造一条字段完整的最小合法预检帧（含 opponent / sensors / rawSensors / objects，
-    /// 不含 rlObservation），确保全赛程策略（读取 opponent/sensors/objects）与 RL 展演
-    /// 桥（无 rlObservation 时零动作快速应答）均可平稳握手。
+    /// 按控制器配置形态构造合法预检帧：特权模式含 opponent/objects/robot 坐标；
+    /// 非特权（realistic）模式严格剥离全局真值，并在启用模拟相机/里程计时附带合法样例帧，
+    /// 确保纯感知策略与特权策略均可按真实比赛协议完成握手。
     /// </summary>
-    public static Observation BuildProbeObservation(string role = RoleNames.Us) => new()
+    public static Observation BuildProbeObservation(ControllerProfile? profile, string role = RoleNames.Us)
     {
-        RequestId = 1,
-        Tick = 0,
-        T = 0,
-        Timer = 120,
-        Role = RoleNames.IsKnownRole(role) ? role : RoleNames.Us,
-        Scores = new Scores(),
-        Robot = new RobotView
-        {
-            X = 1.9,
-            Y = 1.9,
-            Th = 0,
-            OnPlatform = true,
-            State = "MANUAL",
-            Action = "预检握手",
-        },
-        Opponent = new OpponentView
-        {
-            X = 1.9,
-            Y = 2.5,
-            Th = Math.PI,
-            OnPlatform = true,
-            State = "SEARCH",
-        },
-        Sensors = new LegacySensors
+        var safeRole = RoleNames.IsKnownRole(role) ? role : RoleNames.Us;
+        var isRealistic = string.Equals(profile?.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal);
+        var hasCamera = !string.IsNullOrEmpty(profile?.CameraPreset)
+            && !string.Equals(profile!.CameraPreset, CameraPresets.Off, StringComparison.Ordinal);
+        var hasLocalMotion = !string.IsNullOrEmpty(profile?.LocalMotionMode)
+            && !string.Equals(profile!.LocalMotionMode, LocalMotionModes.None, StringComparison.Ordinal);
+
+        CameraFrame? sampleCamera = hasCamera
+            ? new CameraFrame
+            {
+                Sequence = 0,
+                Status = CameraFrame.StatusNoTarget,
+                CaptureT = 0,
+                SimT = 0,
+                AgeMs = 0,
+                FrameWidth = profile!.CameraPreset == CameraPresets.MbriYolo8 ? 320 : 640,
+                FrameHeight = profile.CameraPreset == CameraPresets.MbriYolo8 ? 240 : 480,
+                FovDeg = profile.CameraPreset == CameraPresets.FastCam15 ? 80 : 90,
+                MaxRange = profile.CameraPreset == CameraPresets.MbriYolo8 ? 2.6 : 3.0,
+                SelectedTargetIndex = null,
+                DetectionCount = 0,
+                Detections = [],
+            }
+            : null;
+
+        LocalMotionView? sampleMotion = hasLocalMotion
+            ? new LocalMotionView
+            {
+                Mode = profile!.LocalMotionMode!,
+                Vx = 0,
+                Wz = 0,
+                OdomX = 0,
+                OdomY = 0,
+                OdomTh = 0,
+                GyroZ = profile.LocalMotionMode == LocalMotionModes.WheelOdomImu ? 0 : null,
+                YawDelta = profile.LocalMotionMode == LocalMotionModes.WheelOdomImu ? 0 : null,
+            }
+            : null;
+
+        var sensors = new LegacySensors
         {
             GrayFront = 1000,
             GrayRear = 1000,
             GrayLeft = 1000,
             GrayRight = 1000,
+            ShovelUnderLeft = 1,
+            ShovelUnderRight = 1,
             Front = 0,
             Rear = 0,
-        },
-        RawSensors = new Dictionary<string, double>(),
-        Objects = new ObjectSet(),
-    };
+        };
+        var rawSensors = new Dictionary<string, double>
+        {
+            ["gray_front"] = 1000,
+            ["gray_rear"] = 1000,
+            ["gray_left"] = 1000,
+            ["gray_right"] = 1000,
+            ["shovel_under_left"] = 1,
+            ["shovel_under_right"] = 1,
+        };
+
+        if (isRealistic)
+        {
+            return new Observation
+            {
+                RequestId = 1,
+                Tick = 0,
+                T = 0,
+                Timer = 120,
+                Role = safeRole,
+                Scores = new Scores(),
+                ObservationMode = ObservationModes.Realistic,
+                Robot = new RobotView { Vehicle = new VehicleProfile() },
+                Sensors = sensors,
+                RawSensors = rawSensors,
+                SensorLayout = SensorProfiles.WheeledCombat11,
+                Opponent = null,
+                Objects = null,
+                Camera = sampleCamera,
+                LocalMotion = sampleMotion,
+            };
+        }
+
+        return new Observation
+        {
+            RequestId = 1,
+            Tick = 0,
+            T = 0,
+            Timer = 120,
+            Role = safeRole,
+            Scores = new Scores(),
+            Robot = new RobotView
+            {
+                X = 1.9,
+                Y = 1.9,
+                Th = 0,
+                OnPlatform = true,
+                State = "MANUAL",
+                Action = "预检握手",
+                Vehicle = new VehicleProfile(),
+            },
+            Opponent = new OpponentView
+            {
+                X = 1.9,
+                Y = 2.5,
+                Th = Math.PI,
+                OnPlatform = true,
+                State = "SEARCH",
+            },
+            Sensors = sensors,
+            RawSensors = rawSensors,
+            Objects = new ObjectSet(),
+            Camera = sampleCamera,
+            LocalMotion = sampleMotion,
+        };
+    }
+
+    public static Observation BuildProbeObservation(string role = RoleNames.Us)
+        => BuildProbeObservation(profile: null, role: role);
 
     /// <summary>
     /// Probes one controller profile with the exact bridge semantics a real
@@ -98,7 +181,7 @@ public static class ControllerPreflight
         try
         {
             bridge = ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs, workingDir);
-            var action = bridge.Decide(BuildProbeObservation(role));
+            var action = bridge.Decide(BuildProbeObservation(profile, role));
             if (bridge.Faults > 0)
             {
                 // 被丢弃的应答(非法动作行/答了别的 requestId)优先: 它比随后的应答超时

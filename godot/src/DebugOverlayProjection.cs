@@ -22,7 +22,29 @@ public sealed record DebugSensorVisual(
     bool Triggered,
     bool Disabled);
 
-/// <summary>单台小车的速度向量与全部传感器通道调试投影。</summary>
+/// <summary>单条模拟相机检测的 3D 观测投影（按相机视角 offset_x + estimated_range 反推，非真值坐标）。</summary>
+public sealed record DebugCameraDetectionVisual(
+    string Label,
+    double Confidence,
+    double OffsetX,
+    double EstimatedRange,
+    Vec3 RayEnd,
+    bool Selected);
+
+/// <summary>单车模拟车载相机视锥与当前帧检测叠加投影。</summary>
+public sealed record DebugCameraOverlay(
+    long Sequence,
+    string Status,
+    double AgeMs,
+    double FovDeg,
+    double MaxRange,
+    Vec3 Origin,
+    Vec3 LeftBoundaryEnd,
+    Vec3 RightBoundaryEnd,
+    IReadOnlyList<Vec3> ArcPoints,
+    IReadOnlyList<DebugCameraDetectionVisual> Detections);
+
+/// <summary>单台小车的速度向量、传感器通道与可选模拟相机/里程计调试投影。</summary>
 public sealed record DebugRobotOverlay(
     string Role,
     Vec3 VelocityOrigin,
@@ -31,7 +53,9 @@ public sealed record DebugRobotOverlay(
     double CommandV,
     double CommandW,
     double ActualSpeed,
-    IReadOnlyList<DebugSensorVisual> Sensors);
+    IReadOnlyList<DebugSensorVisual> Sensors,
+    DebugCameraOverlay? Camera = null,
+    LocalMotionView? LocalMotion = null);
 
 /// <summary>整帧调试叠加数据（双车传感器 + 速度向量）。</summary>
 public sealed record DebugOverlayFrame(
@@ -58,6 +82,12 @@ public static class DebugOverlayProjection
 
     /// <summary>速度向量箭头离承载面高度（m，高于车身顶部以便概览与俯视镜头清晰辨认）。</summary>
     private const double VelocityLift = 0.115;
+
+    /// <summary>模拟车载相机 3D 视锥与检测方向线离承载面高度（m）。</summary>
+    private const double CameraLift = 0.085;
+
+    /// <summary>视锥远端弧线分段数。</summary>
+    private const int CameraArcSegments = 12;
 
     /// <summary>从不可变 Snapshot 投影双车调试叠加数据。</summary>
     public static DebugOverlayFrame From(Snapshot snapshot, double platformHeight = SnapshotView.DefaultPlatformHeight)
@@ -127,6 +157,50 @@ public static class DebugOverlayProjection
             {
                 sb.Append($"[color=#CBD5E1]{cell}[/color]");
             }
+        }
+
+        if (overlay.Camera is { } cam)
+        {
+            sb.Append('\n');
+            var statusColor = cam.Status == CameraFrame.StatusStale ? "#64748B" : "#38BDF8";
+            sb.Append(string.Create(CultureInfo.InvariantCulture,
+                $"[color={statusColor}][b]CAM[/b] #{cam.Sequence} {cam.Status} {cam.AgeMs:0}ms[/color]"));
+            if (cam.Detections.Count == 0)
+            {
+                sb.Append(" [color=#64748B]无检出[/color]");
+            }
+            else
+            {
+                var limit = Math.Min(3, cam.Detections.Count);
+                for (var i = 0; i < limit; i++)
+                {
+                    var d = cam.Detections[i];
+                    var dHex = d.Label switch
+                    {
+                        "buff" => "#4ADE80",
+                        "debuff" => "#F87171",
+                        _ => "#FBBF24",
+                    };
+                    sb.Append(string.Create(CultureInfo.InvariantCulture,
+                        $" [color={dHex}]{d.Label}({d.Confidence:0.00},ox={d.OffsetX:+0.00;-0.00})[/color]"));
+                }
+                if (cam.Detections.Count > limit)
+                {
+                    sb.Append($" [color=#94A3B8]+{cam.Detections.Count - limit}[/color]");
+                }
+            }
+        }
+
+        if (overlay.LocalMotion is { } lm)
+        {
+            sb.Append('\n');
+            sb.Append(string.Create(CultureInfo.InvariantCulture,
+                $"[color=#A78BFA][b]ODOM[/b][/color] [color=#CBD5E1]v={lm.Vx:0.00} w={lm.Wz:0.00} rel=({lm.OdomX:+0.00;-0.00},{lm.OdomY:+0.00;-0.00})"));
+            if (lm.YawDelta is { } yaw)
+            {
+                sb.Append(string.Create(CultureInfo.InvariantCulture, $" imuΔ={yaw:+0.00;-0.00}"));
+            }
+            sb.Append("[/color]");
         }
     }
 
@@ -215,6 +289,13 @@ public static class DebugOverlayProjection
             }
         }
 
+        CameraFrame? cameraFrame = null;
+        snapshot.CameraFrames?.TryGetValue(role, out cameraFrame);
+        var cameraOverlay = cameraFrame is null ? null : ProjectCamera(robot, supportY, cameraFrame);
+
+        LocalMotionView? localMotion = null;
+        snapshot.LocalMotions?.TryGetValue(role, out localMotion);
+
         return new DebugRobotOverlay(
             role,
             cmdOrigin,
@@ -223,7 +304,64 @@ public static class DebugOverlayProjection
             robot.V,
             robot.W,
             actualSpeed,
-            sensors);
+            sensors,
+            cameraOverlay,
+            localMotion);
+    }
+
+    private static DebugCameraOverlay ProjectCamera(RobotState robot, double supportY, CameraFrame frame)
+    {
+        var mountForward = (robot.Vehicle?.FrontExtent ?? 0.22) * 0.5;
+        var (cx, cy) = ProjectBodyPoint(robot, mountForward, 0.0);
+        var camY = supportY + CameraLift;
+        var origin = new Vec3(cx, camY, cy);
+
+        var halfFov = Math.Clamp(frame.FovDeg, 10.0, 170.0) * Math.PI / 360.0;
+        var maxRange = Math.Clamp(frame.MaxRange, 0.2, 4.0);
+        var leftAngle = robot.Th + halfFov;
+        var rightAngle = robot.Th - halfFov;
+        var leftEnd = new Vec3(cx + Math.Cos(leftAngle) * maxRange, camY, cy + Math.Sin(leftAngle) * maxRange);
+        var rightEnd = new Vec3(cx + Math.Cos(rightAngle) * maxRange, camY, cy + Math.Sin(rightAngle) * maxRange);
+
+        var arc = new List<Vec3>(CameraArcSegments + 1);
+        for (var i = 0; i <= CameraArcSegments; i++)
+        {
+            var t = (double)i / CameraArcSegments;
+            var ang = rightAngle + (leftAngle - rightAngle) * t;
+            arc.Add(new Vec3(cx + Math.Cos(ang) * maxRange, camY, cy + Math.Sin(ang) * maxRange));
+        }
+
+        var sinHalf = Math.Sin(halfFov);
+        var detVisuals = new List<DebugCameraDetectionVisual>(frame.Detections.Count);
+        for (var i = 0; i < frame.Detections.Count; i++)
+        {
+            var det = frame.Detections[i];
+            // offset_x = -sin(bearing) / sin(halfFov) => 反推相机观测方位角（含噪声与延迟，非真值）
+            var sinBearing = Math.Clamp(-det.OffsetX * sinHalf, -1.0, 1.0);
+            var bearing = Math.Asin(sinBearing);
+            var worldAngle = robot.Th + bearing;
+            var estRange = Math.Clamp(det.EstimatedRange ?? (maxRange * 0.5), 0.12, maxRange);
+            var rayEnd = new Vec3(cx + Math.Cos(worldAngle) * estRange, camY + 0.008, cy + Math.Sin(worldAngle) * estRange);
+            detVisuals.Add(new DebugCameraDetectionVisual(
+                det.Label,
+                det.Confidence,
+                det.OffsetX,
+                estRange,
+                rayEnd,
+                frame.SelectedTargetIndex == i));
+        }
+
+        return new DebugCameraOverlay(
+            frame.Sequence,
+            frame.Status,
+            frame.AgeMs,
+            frame.FovDeg,
+            maxRange,
+            origin,
+            leftEnd,
+            rightEnd,
+            arc,
+            detVisuals);
     }
 
     private static (double X, double Y) ProjectBodyPoint(RobotState robot, double forward, double lateral)

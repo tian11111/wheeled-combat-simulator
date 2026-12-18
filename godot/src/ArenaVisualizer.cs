@@ -739,6 +739,42 @@ public partial class ArenaVisualizer : Node3D
                 prev = next;
             }
         }
+
+        // 模拟车载相机水平 FOV 视锥 + 当前帧检测方向标线（画相机所见，非真值坐标）
+        if (robot.Camera is { } cam)
+        {
+            var isStale = string.Equals(cam.Status, CameraFrame.StatusStale, StringComparison.Ordinal);
+            var frustumColor = isStale
+                ? new Color(0.50f, 0.54f, 0.62f, 0.32f)
+                : teamColor.Lightened(0.28f) with { A = 0.52f };
+            var camOrigin = ToGodotVec(cam.Origin);
+            var leftEnd = ToGodotVec(cam.LeftBoundaryEnd);
+            var rightEnd = ToGodotVec(cam.RightBoundaryEnd);
+            AddSegment(lines, camOrigin, leftEnd, frustumColor);
+            AddSegment(lines, camOrigin, rightEnd, frustumColor);
+            for (var i = 1; i < cam.ArcPoints.Count; i++)
+            {
+                AddSegment(lines, ToGodotVec(cam.ArcPoints[i - 1]), ToGodotVec(cam.ArcPoints[i]), frustumColor);
+            }
+            AddHorizontalDiamond(markers, camOrigin, 0.016f, frustumColor with { A = 0.90f });
+
+            foreach (var det in cam.Detections)
+            {
+                var detColor = det.Label switch
+                {
+                    "buff" => new Color(0.18f, 0.88f, 0.42f, 0.96f),
+                    "debuff" => new Color(0.96f, 0.30f, 0.28f, 0.96f),
+                    _ => new Color(0.98f, 0.76f, 0.14f, 0.96f),
+                };
+                var detEnd = ToGodotVec(det.RayEnd);
+                AddSegment(lines, camOrigin, detEnd, detColor);
+                AddHorizontalDiamond(markers, detEnd, det.Selected ? 0.032f : 0.022f, detColor);
+                if (det.Selected)
+                {
+                    AddCrossTick(lines, detEnd, 0.042f, detColor);
+                }
+            }
+        }
     }
 
     private static Color GrayProbeColor(double raw)

@@ -64,11 +64,23 @@ public sealed record Observation : IProtocolMessage
     /// <summary>Field-gray and vision implementation metadata.</summary>
     public Perception? Perception { get; init; }
 
-    /// <summary>Opponent view (position/heading/onPlatform/state).</summary>
+    /// <summary>Opponent view (position/heading/onPlatform/state); null/omitted in realistic mode.</summary>
     public OpponentView? Opponent { get; init; }
 
-    /// <summary>Energy blocks currently in play.</summary>
+    /// <summary>Energy blocks currently in play; null/omitted in realistic mode.</summary>
     public ObjectSet? Objects { get; init; }
+
+    /// <summary>
+    /// Active observation isolation mode when non-default ("realistic"); null on default privileged path
+    /// so existing JSON wire format stays byte-identical.
+    /// </summary>
+    public string? ObservationMode { get; init; }
+
+    /// <summary>Deterministic simulated onboard camera frame when enabled for this vehicle; null otherwise.</summary>
+    public CameraFrame? Camera { get; init; }
+
+    /// <summary>Relative onboard wheel-odometry / IMU view when enabled for this vehicle; null otherwise.</summary>
+    public LocalMotionView? LocalMotion { get; init; }
 
     /// <summary>
     /// SCORE_BLOCK 展演路径专用的 11 维 RL 观测（与训练入口 <c>rl-env</c> 同构）:
@@ -105,9 +117,28 @@ public sealed record Observation : IProtocolMessage
         {
             yield return "observation: robot must be present.";
         }
-        if (Opponent is null)
+        if (ObservationMode is not null && !ObservationModes.IsKnown(ObservationMode))
+        {
+            yield return $"observation: unsupported observationMode '{ObservationMode}'.";
+        }
+        var isRealistic = string.Equals(ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal);
+        if (Opponent is null && !isRealistic)
         {
             yield return "observation: opponent must be present.";
+        }
+        if (Camera is not null)
+        {
+            foreach (var error in Camera.Validate())
+            {
+                yield return $"observation: {error}";
+            }
+        }
+        if (LocalMotion is not null)
+        {
+            foreach (var error in LocalMotion.Validate())
+            {
+                yield return $"observation: {error}";
+            }
         }
 
         if (RlObservation is not null)
@@ -150,31 +181,31 @@ public sealed record Observation : IProtocolMessage
 /// <summary>The observing robot's own dynamic state plus its vehicle profile.</summary>
 public sealed record RobotView
 {
-    /// <summary>Position X (m, field coordinates 0..3.8).</summary>
-    public double X { get; init; }
+    /// <summary>Position X (m, field coordinates 0..3.8); null/omitted in realistic mode.</summary>
+    public double? X { get; init; }
 
-    /// <summary>Position Y (m).</summary>
-    public double Y { get; init; }
+    /// <summary>Position Y (m); null/omitted in realistic mode.</summary>
+    public double? Y { get; init; }
 
-    /// <summary>Heading (rad).</summary>
-    public double Th { get; init; }
+    /// <summary>Heading (rad); null/omitted in realistic mode.</summary>
+    public double? Th { get; init; }
 
-    /// <summary>Current commanded/integrated linear velocity (m/s).</summary>
-    public double V { get; init; }
+    /// <summary>Current commanded/integrated linear velocity (m/s); null/omitted in realistic mode.</summary>
+    public double? V { get; init; }
 
-    /// <summary>Current commanded/integrated angular velocity (rad/s).</summary>
-    public double W { get; init; }
+    /// <summary>Current commanded/integrated angular velocity (rad/s); null/omitted in realistic mode.</summary>
+    public double? W { get; init; }
 
-    /// <summary>True while the robot is on the platform.</summary>
-    public bool OnPlatform { get; init; }
+    /// <summary>True while the robot is on the platform; null/omitted in realistic mode.</summary>
+    public bool? OnPlatform { get; init; }
 
-    /// <summary>True while the robot is hanging on the platform edge.</summary>
-    public bool Hang { get; init; }
+    /// <summary>True while the robot is hanging on the platform edge; null/omitted in realistic mode.</summary>
+    public bool? Hang { get; init; }
 
-    /// <summary>FSM state name, e.g. "SEARCH", "SCORE_BLOCK".</summary>
+    /// <summary>FSM state name, e.g. "SEARCH", "SCORE_BLOCK"; null/omitted in realistic mode.</summary>
     public string? State { get; init; }
 
-    /// <summary>Human-readable current action label.</summary>
+    /// <summary>Human-readable current action label; null/omitted in realistic mode.</summary>
     public string? Action { get; init; }
 
     /// <summary>This side's full vehicle profile (controllers may adapt to it).</summary>

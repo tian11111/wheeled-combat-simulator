@@ -105,6 +105,12 @@ public sealed record ReplayHeader : IProtocolMessage
     /// <summary>SHA-256 of the exact generated MuJoCo model.</summary>
     public string? PhysicsModelSha256 { get; init; }
 
+    /// <summary>Per-role observation modes when at least one role runs realistic mode; null on default privileged runs.</summary>
+    public Dictionary<string, string>? ObservationModes { get; init; }
+
+    /// <summary>Deterministic domain-randomization audit summary when DR was enabled; null when off.</summary>
+    public DomainRandomizationSummary? DomainRandomization { get; init; }
+
     /// <summary>Number of recorded ticks.</summary>
     [JsonIgnore]
     public int TickCount => Ticks.Count;
@@ -167,6 +173,20 @@ public sealed record ReplayHeader : IProtocolMessage
         else if (PhysicsEngineVersion is not null || PhysicsModelSha256 is not null)
         {
             yield return "replay header: physicsEngineVersion and physicsModelSha256 require physicsBackend 'mujoco'.";
+        }
+        if (ObservationModes is not null)
+        {
+            foreach (var (role, mode) in ObservationModes)
+            {
+                if (!RoleNames.IsKnownRole(role))
+                {
+                    yield return $"replay header: unknown observationModes role '{role}'.";
+                }
+                if (!Sim.Protocol.ObservationModes.IsKnown(mode))
+                {
+                    yield return $"replay header: unsupported observationModes['{role}'] '{mode}'.";
+                }
+            }
         }
         if (FieldGray is null)
         {

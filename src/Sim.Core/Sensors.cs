@@ -304,6 +304,17 @@ public sealed class SensorSampler
             }
         }
         value += (SensorNoiseRandom(r, ch) * 2 - 1) * SensorNoiseFor(ch);
+        if (ch.Type == SensorType.Gray)
+        {
+            if (r.Vehicle.GrayBias is { } grayBias && grayBias != 0)
+            {
+                value += grayBias;
+            }
+        }
+        else if (r.Vehicle.IrBias is { } irBias && irBias != 0)
+        {
+            value += irBias;
+        }
         // 非理想特性滤波: 数字红外施密特二值 / 连续红外值级迟滞。
         if (ch.Type == SensorType.Digital)
         {

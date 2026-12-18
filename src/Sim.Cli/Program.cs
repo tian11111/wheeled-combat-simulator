@@ -60,6 +60,7 @@ public static class Program
         public string? ControllerThem { get; init; }
         public string? BuiltinUs { get; init; }
         public string? BuiltinThem { get; init; }
+        public PerceptionCliOptions Perception { get; init; } = new();
         public double TimeoutMs { get; init; } = 100;
         public bool Events { get; init; }
         public string? Out { get; init; }
@@ -88,7 +89,19 @@ public static class Program
                 scenario = scenario with { Field = scenario.Field with { MatchDuration = duration } };
             }
             scenario = ApplyBuiltinOverrides(scenario, BuiltinUs, BuiltinThem);
+            scenario = Perception.ApplyPerceptionOverrides(scenario);
             return scenario with { Seed = seed };
+        }
+
+        public (Scenario Scenario, DomainRandomizationSummary? DrSummary) BuildScenarioWithDr(
+            long seed, int matchIndex, DomainRandomizationConfig? drConfig)
+        {
+            var scenario = BuildScenario(seed);
+            if (drConfig is null)
+            {
+                return (scenario, null);
+            }
+            return DomainRandomizer.Apply(scenario, drConfig, seed, matchIndex);
         }
 
         /// <summary>
@@ -96,13 +109,15 @@ public static class Program
         /// <paramref name="startAtScoreBlock"/> 只有 `match` 入口显式传入：replay-record
         /// 录的是整场动作流，不能从半场开始，否则回放身份不成立。
         /// </summary>
-        public MatchRunner.Options RunnerOptions(bool startAtScoreBlock = false) => new()
+        public MatchRunner.Options RunnerOptions(bool startAtScoreBlock = false,
+            DomainRandomizationSummary? domainRandomization = null) => new()
         {
             ControllerUs = ControllerUs,
             ControllerThem = ControllerThem,
             TimeoutMs = TimeoutMs,
             Events = Events,
             StartAtScoreBlock = startAtScoreBlock,
+            DomainRandomization = domainRandomization,
         };
     }
 
@@ -152,6 +167,7 @@ public static class Program
             ControllerThem = Get("--controller-them"),
             BuiltinUs = Get("--builtin-us"),
             BuiltinThem = Get("--builtin-them"),
+            Perception = PerceptionCliOptions.FromLookup(Get),
             TimeoutMs = double.TryParse(Get("--timeout-ms"), out var timeout) ? timeout : 100,
             Events = args.Contains("--events"),
             Out = Get("--out"),
@@ -261,11 +277,18 @@ public static class Program
             Console.Error.WriteLine(builtinErr);
             return 2;
         }
-        var results = new List<MatchRunner.MatchRunResult>();
-        foreach (var seed in options.Seeds)
+        if (options.Perception.ValidateAndResolve(out var drConfig) is { } perceptionErr)
         {
-            var result = MatchRunner.Run(options.BuildScenario(seed),
-                options.RunnerOptions(startAtScoreBlock: options.StartAtScoreBlock));
+            Console.Error.WriteLine(perceptionErr);
+            return 2;
+        }
+        var results = new List<MatchRunner.MatchRunResult>();
+        for (var idx = 0; idx < options.Seeds.Count; idx++)
+        {
+            var seed = options.Seeds[idx];
+            var (scenario, drSummary) = options.BuildScenarioWithDr(seed, idx, drConfig);
+            var result = MatchRunner.Run(scenario,
+                options.RunnerOptions(startAtScoreBlock: options.StartAtScoreBlock, domainRandomization: drSummary));
             PrintResult(result);
             if (options.Stats && result.Behavior is { } behavior)
             {
@@ -301,6 +324,11 @@ public static class Program
             Console.Error.WriteLine(builtinErr);
             return 2;
         }
+        if (options.Perception.ValidateAndResolve(out var drConfig) is { } perceptionErr)
+        {
+            Console.Error.WriteLine(perceptionErr);
+            return 2;
+        }
         if (options.Out is null)
         {
             Console.Error.WriteLine("replay-record requires --out <path>");
@@ -312,8 +340,8 @@ public static class Program
             return 2;
         }
 
-        var scenario = options.BuildScenario(options.Seeds[0]);
-        var result = MatchRunner.Run(scenario, options.RunnerOptions());
+        var (scenario, drSummary) = options.BuildScenarioWithDr(options.Seeds[0], 0, drConfig);
+        var result = MatchRunner.Run(scenario, options.RunnerOptions(domainRandomization: drSummary));
         var file = new ReplayFile
         {
             Scenario = scenario,
@@ -441,15 +469,23 @@ public static class Program
               dotnet run --project src/Sim.Cli -- match [--seed 42|--seeds 1,2,3] [--scenario <path>]
                          [--duration 120] [--builtin-us <id>] [--builtin-them <id>]
                          [--controller-us <cmd>] [--controller-them <cmd>]
+                         [--obs-mode-us privileged|realistic] [--obs-mode-them privileged|realistic]
+                         [--camera-us off|mbri_yolo8|fast_cam15|ideal_pinhole] [--camera-them <preset>]
+                         [--odom-us none|wheel_odom|wheel_odom_imu] [--odom-them <mode>]
+                         [--dr off|mild|heavy | --dr-config <json>]
                          [--timeout-ms 100] [--events] [--stats] [--start-at score_block]
               dotnet run --project src/Sim.Cli -- batch [--seed 42|--seeds 1,2,3] [--scenario <path>]
                          [--duration 120] [--builtin-us <id>] [--builtin-them <id>]
                          [--controller-us <cmd>] [--controller-them <cmd>]
+                         [--obs-mode-us/them ...] [--camera-us/them ...] [--odom-us/them ...]
+                         [--dr off|mild|heavy | --dr-config <json>]
                          [--timeout-ms 100] [--parallelism 4] [--out artifacts/batch.jsonl]
                          [--record-on <loss|fault|drop|all>] [--replay-dir <dir>]
               dotnet run --project src/Sim.Cli -- replay-record --seed 42 --out replays/seed-42.json
                          [--scenario <path>] [--builtin-us <id>] [--builtin-them <id>]
-                         [--controller-us <cmd>] [--controller-them <cmd>] [--events]
+                         [--controller-us <cmd>] [--controller-them <cmd>]
+                         [--obs-mode-us/them ...] [--camera-us/them ...] [--odom-us/them ...]
+                         [--dr off|mild|heavy | --dr-config <json>] [--events]
               dotnet run --project src/Sim.Cli -- replay-check replays/seed-42.json
               dotnet run --project src/Sim.Cli -- rl-env [--scenario scenarios/wushu-ring-2026-mujoco.json]
                          [--reward v4|aggression-v1|aggression-v2|aggression-v3] [--duration 120]

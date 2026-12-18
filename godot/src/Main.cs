@@ -47,6 +47,7 @@ public partial class Main : Node
     private DesktopLiveDriver? _reviewSuspendedDriver;
     private DesktopLiveDriver? _reviewPendingDriver;
     private DesktopSettings _settings = DesktopSettings.Default;
+    private DomainRandomizationSummary? _activeDrSummary;
     // 视觉源工厂: 与 _settings.Vision 同步重建; null = 默认 classifyRate 桩(不注入
     // adapter, 行为逐位不变)。每场(ReplaceSession/ResetLiveSession/驱动)都调一次
     // 工厂新建适配器 —— 台账与 SimT 0 基准不跨场复用。
@@ -1409,12 +1410,30 @@ public partial class Main : Node
 
     private (string Us, string Them) FormatControllerSourceLabels(Scenario? scenario)
     {
-        var assignment = _controllerAssignment;
         string? ScenarioController(string role)
             => scenario?.Vehicles is { } vehicles && vehicles.TryGetValue(role, out var profile)
                 ? profile?.Controller
                 : null;
 
+        if (_session?.Mode == SessionMode.Replay && _currentReplayFile is { } replay)
+        {
+            string ReplayRoleLabel(string role)
+            {
+                var hasRecordedActions = replay.Header.Ticks.Any(t => t.Actions.ContainsKey(role));
+                var isRealistic = string.Equals(
+                    replay.Header.ObservationModes?.GetValueOrDefault(role),
+                    ObservationModes.Realistic,
+                    StringComparison.Ordinal);
+                if (hasRecordedActions)
+                {
+                    return isRealistic ? "回放动作流·非特权" : "回放动作流";
+                }
+                return ControllerWiring.DescribeSource(new ControllerProfile(), ScenarioController(role));
+            }
+            return (ReplayRoleLabel(RoleNames.Us), ReplayRoleLabel(RoleNames.Them));
+        }
+
+        var assignment = _controllerAssignment;
         var us = ControllerWiring.DescribeSource(assignment.Us, ScenarioController(RoleNames.Us));
         if (assignment.UsNotice?.IsRejection == true)
         {
@@ -1539,11 +1558,21 @@ public partial class Main : Node
     /// 写成 "mbri", builtin/external 保持场景原值 (external 走进程桥, 不占字段)。
     /// </summary>
     private Scenario ApplyDesktopSettings(Scenario template)
-        => _settings.ApplyControllerSelection(
+    {
+        var configured = _settings.ApplyPerceptionSelection(
+            _settings.ApplyControllerSelection(
             _settings.ApplyVehicleOverrides(
             _settings.ApplyBlocks(
             _settings.ApplySimulationParameters(
-            _settings.ApplyMatchOverrides(template)))));
+            _settings.ApplyMatchOverrides(template))))));
+        var derived = _settings.ApplyDomainRandomization(configured, out var drSummary);
+        _activeDrSummary = drSummary;
+        if (drSummary is not null)
+        {
+            GD.Print($"[dr] 已启用领域随机化 preset={drSummary.Preset}, seed={drSummary.Seed}, 扰动项={drSummary.Applied.Count}");
+        }
+        return derived;
+    }
 
     // 响亮回退(同视觉源预检先例): 场景文件读不到时给指路报错并回退官方布局,
     // 不留一个没建起场景的空窗口。
@@ -1595,6 +1624,7 @@ public partial class Main : Node
         var previous = _session;
         // legacy L1/L2/L3 开关 (批2 高级/开发者折叠区): 默认全开 = 现行为; mujoco 不消费。
         _session = new MatchSession(scenario, _visionFactory, _settings.CreateContactResolveOptions());
+        _session.Engine.DomainRandomization = _activeDrSummary;
         previous?.Dispose();
     }
 
@@ -1689,7 +1719,8 @@ public partial class Main : Node
         _eventBuffer.Clear();
         _lastEventTick = -1;
         var (usLabel, themLabel) = FormatControllerSourceLabels(scenario);
-        _hud?.UpdateControllerSources(usLabel, themLabel, _controllerAssignment.Notice?.IsRejection == true);
+        var showRejection = _session?.Mode != SessionMode.Replay && _controllerAssignment.Notice?.IsRejection == true;
+        _hud?.UpdateControllerSources(usLabel, themLabel, showRejection);
         UpdateWindowTitle();
     }
 
@@ -2743,6 +2774,7 @@ public partial class Main : Node
         var controllers = _controllerAssignment;
         var visionFactory = _visionFactory;
         var contactOptions = _settings.CreateContactResolveOptions();
+        var drSummary = _activeDrSummary;
         var repoRoot = RepoRootPath();
 
         _fastReplayCts?.Cancel();
@@ -2762,6 +2794,7 @@ public partial class Main : Node
             {
                 outcome = DesktopFastReplay.RunDeterministic(
                     scenario, controllers, visionFactory, contactOptions, repoRoot,
+                    domainRandomization: drSummary,
                     cancellationToken: token);
             }
             catch (OperationCanceledException)

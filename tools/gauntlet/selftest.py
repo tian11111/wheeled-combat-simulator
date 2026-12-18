@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gauntlet 轮巡脚本端到端自测（覆盖内置档 + 外部 Python 策略 + 红蓝换边 + 失败录盘 + replay-check）。"""
+"""Gauntlet 轮巡脚本端到端自测（覆盖内置档 + 外部策略 + 纯感知策略/DR/换边镜像 + 硬件对比矩阵 + replay-check）。"""
 
 from __future__ import annotations
 
@@ -76,7 +76,48 @@ def main() -> int:
         rep2 = json.loads((out2 / "report.json").read_text(encoding="utf-8"))
         assert rep2["overall"]["completed"] == 2
         assert rep2["overall"]["ourFaults"] == 0
-        print(f"[selftest] PASS: builtin(8/8 + replay-check) & external(2/2, 0 faults)")
+
+        # 3. 纯感知控制器 realistic_example_controller.py + realistic + DR mild + 换边对称 + 硬件对比矩阵 + DR 回放校验
+        out3 = tmp_path / "hardware-matrix-run"
+        real_cmd = f'"{sys.executable}" -X utf8 controllers/realistic_example_controller.py'
+        run_step(
+            [
+                sys.executable, "-X", "utf8", str(script),
+                "--us-cmd", real_cmd,
+                "--opponents", "guardian",
+                "--seeds", "42",
+                "--duration", "12",
+                "--timeout-ms", "500",
+                "--swap-sides",
+                "--obs-mode-us", "realistic",
+                "--dr", "mild",
+                "--hardware-matrix", "mbri8:camera=mbri_yolo8,odom=none;cam15_imu:camera=fast_cam15,odom=wheel_odom_imu",
+                "--record-on", "all",
+                "--out-dir", str(out3),
+            ],
+            repo,
+        )
+        rep3 = json.loads((out3 / "report.json").read_text(encoding="utf-8"))
+        assert rep3["overall"]["completed"] == 4
+        assert rep3["overall"]["ourFaults"] == 0
+        assert len(rep3["hardwareComparison"]) == 2
+        md3 = (out3 / "report.md").read_text(encoding="utf-8")
+        assert "## 硬件配置对比总表" in md3
+        assert "`mbri8`" in md3 and "`cam15_imu`" in md3
+
+        # 校验换边局落盘回放：them 侧应自动镜像了 observationMode=realistic 与 camera，且 DR 回放通过 replay-check
+        them_match = next(m for m in rep3["matches"] if m["side"] == "them" and m["hardwareProfile"] == "cam15_imu")
+        them_replay_path = Path(them_match["replayPath"])
+        assert them_replay_path.is_file()
+        them_replay = json.loads(them_replay_path.read_text(encoding="utf-8"))
+        assert them_replay["scenario"]["vehicles"]["them"]["observationMode"] == "realistic"
+        assert them_replay["scenario"]["vehicles"]["them"]["camera"]["preset"] == "fast_cam15"
+        assert them_replay["scenario"]["vehicles"]["them"]["localMotion"]["mode"] == "wheel_odom_imu"
+        assert them_replay["header"]["domainRandomization"]["preset"] == "mild"
+        chk3 = run_step([*cli, "replay-check", str(them_replay_path)], repo)
+        assert "PASS:" in chk3.stdout
+
+        print("[selftest] PASS: builtin(8/8 + replay-check), external(2/2, 0 faults) & realistic+DR+hardware-matrix(4/4, 0 faults + swapped replay-check)")
     return 0
 
 

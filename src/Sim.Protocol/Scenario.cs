@@ -244,6 +244,18 @@ public sealed record PhysicsSpec
     /// <summary>Version of the generated contact model, required for MuJoCo.</summary>
     public string? ModelVersion { get; init; }
 
+    /// <summary>
+    /// Optional MuJoCo wheel longitudinal slide-friction multiplier (additive, null = 1.0 default).
+    /// Persisted in Scenario so DR-perturbed MuJoCo replays preserve exact PhysicsModelSha256.
+    /// </summary>
+    public double? WheelSlideFrictionScale { get; init; }
+
+    /// <summary>
+    /// Optional MuJoCo v2 wheel lateral slide-friction multiplier (additive, null = 1.0 default).
+    /// Persisted in Scenario so DR-perturbed MuJoCo replays preserve exact PhysicsModelSha256.
+    /// </summary>
+    public double? WheelLateralFrictionScale { get; init; }
+
     public IEnumerable<string> Validate()
     {
         if (Backend != Legacy && Backend != Mujoco)
@@ -262,6 +274,18 @@ public sealed record PhysicsSpec
         if (Backend == Legacy && ModelVersion is not null)
         {
             yield return "physics: legacy backend must not specify modelVersion.";
+        }
+        if (Backend == Legacy && (WheelSlideFrictionScale is not null || WheelLateralFrictionScale is not null))
+        {
+            yield return "physics: wheel friction scales require backend 'mujoco'.";
+        }
+        if (WheelSlideFrictionScale is { } slideScale && (!double.IsFinite(slideScale) || slideScale <= 0.1 || slideScale > 3.0))
+        {
+            yield return "physics: wheelSlideFrictionScale must be in (0.1, 3.0].";
+        }
+        if (WheelLateralFrictionScale is { } latScale && (!double.IsFinite(latScale) || latScale <= 0.1 || latScale > 3.0))
+        {
+            yield return "physics: wheelLateralFrictionScale must be in (0.1, 3.0].";
         }
     }
 }

@@ -165,6 +165,8 @@ public static class SettingsValidationMessages
                 return "随机种子必须在 0–4096 之间。";
             case "themController.mode 'external_exhibition' is only supported for usController.":
                 return "SCORE_BLOCK RL 展演（external_exhibition）仅支持我方控制器。";
+            case "domainRandomizationPreset must be 'off', 'mild' or 'heavy'.":
+                return "领域随机化（DR）档位不受支持：只能为 off（关闭）、mild（轻度）或 heavy（严酷）。";
         }
 
         // 批4 起源码里是完整单字面量; 仍按前缀匹配 (后缀参数组合的展示不敏感),
@@ -219,6 +221,18 @@ public static class SettingsValidationMessages
             if (body == $"{name}.timeoutMs must be between 1 and 5000.")
             {
                 return $"{role}控制器超时必须在 1–5000 ms 之间。";
+            }
+            if (body == $"{name}.observationMode must be 'privileged' or 'realistic'.")
+            {
+                return $"{role}观测模式不受支持：只能为 privileged（特权真值）或 realistic（非特权）。";
+            }
+            if (body == $"{name}.cameraPreset must be 'off', 'mbri_yolo8', 'fast_cam15' or 'ideal_pinhole'.")
+            {
+                return $"{role}模拟车载相机预设不受支持：只能为 off / mbri_yolo8 / fast_cam15 / ideal_pinhole。";
+            }
+            if (body == $"{name}.localMotionMode must be 'none', 'wheel_odom' or 'wheel_odom_imu'.")
+            {
+                return $"{role}本地里程计/IMU 模式不受支持：只能为 none / wheel_odom / wheel_odom_imu。";
             }
         }
         return null;

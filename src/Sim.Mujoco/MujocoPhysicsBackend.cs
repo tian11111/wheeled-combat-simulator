@@ -243,6 +243,11 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         {
             cmdW *= _inPlaceTurnCompensation;
         }
+        var biasW = PhysicsWorld.DriveBiasOmega(robot);
+        if (biasW != 0.0)
+        {
+            cmdW += biasW;
+        }
         var halfTrack = robot.Vehicle.TrackWidth / 2;
         // 差速合成(符号沿用旧口径): A +Y wheel angular velocity rolls its centre
         // toward local +X —— 左轮 = cmdV − cmdW×halfTrack, 右轮 = cmdV + cmdW×halfTrack。

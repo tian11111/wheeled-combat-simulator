@@ -382,7 +382,7 @@ public sealed class SettingsInteractionTests
     }
 
     /// <summary>Validate 区域里 "settings: " 字面量的对照数量 (模板增删必须先改映射并更新此数)。</summary>
-    private const int ValidateTemplateCount = 29;
+    private const int ValidateTemplateCount = 33;
 
     private static List<string> ScanValidateMessageLiterals()
     {

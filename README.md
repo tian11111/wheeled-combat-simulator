@@ -22,9 +22,12 @@ dotnet run --project src/Sim.Cli -- batch --seeds 1,2,3,4 --parallelism 4 \
 # → stdout 每个输入种子一行 sim-batch-result-v1 JSON(输入顺序), 退出码 0/1/2
 #   一键多陪练对手 × 红蓝换边轮巡见 tools/gauntlet/run_gauntlet.py (docs/CLI.md)
 
-# 接入外部 Python 策略(我方)
+# 接入外部 Python 策略(我方: 示例特权策略 / 纯感知标杆策略)
 dotnet run --project src/Sim.Cli -- match --seed 42 \
   --controller-us "python controllers/example_controller.py"
+dotnet run --project src/Sim.Cli -- match --seed 42 \
+  --controller-us "python -X utf8 controllers/realistic_example_controller.py" \
+  --builtin-them guardian --obs-mode-us realistic --camera-us mbri_yolo8 --dr mild
 
 # 录制并校验回放(确定性证据)
 dotnet run --project src/Sim.Cli -- replay-record --seed 42 --out replays/seed-42.json
@@ -106,10 +109,10 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 | `src/Sim.Calibration` | 纯标定库（物理拟合器/mount 门控评估/传感器回放评估器/报告指纹），无 IO 副作用于内核 |
 | `src/Sim.Tests` | xUnit 回归 |
 | `godot/` | Godot 4 .NET 桌面壳（已编译验证，见 `godot/README.md`） |
-| `controllers/` | 示例外部策略（JSONL stdio） |
+| `controllers/` | 示例外部策略（`example_controller.py` 与纯感知标杆 `realistic_example_controller.py`） |
 | `scripts/` | 桌面端一键启动与环境自检脚本（`run-desktop.ps1`） |
 | `scenarios/` | 固定布局回归场景与 `scenarios/sparring/` 非对称陪练模板 |
-| `tools/gauntlet/` | 一键多对手 × 红蓝换边轮巡压测与失败回放聚合脚本 |
+| `tools/gauntlet/` | 一键多对手 × 红蓝换边 × DR × 多硬件对比矩阵轮巡压测与失败回放聚合脚本 |
 | `telemetry/` | 真机遥测实验规范与模板（数据在 `telemetry/data/`，不入库） |
 | `replays/` | 回放文件（不入库） |
 | `tools/legacy-baseline.js` | 从旧原型再生成回归基线 |
@@ -137,7 +140,7 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 
 **上台与运动保真度**
 
-- 登台/爬沿模拟保真度边界：v2 真车场景自 2026-12-17 起通过每子步航向不变的轮-地各向异性接触帧对齐（纵向 6.0 / 侧向 0.60，工程初值）把满 duty 原地转向率恢复至 ~2.56 rad/s（贴近实车 ~2.4 rad/s 锚点）并支持 0–12 块布局，v2 零指令 5 s 出生静漂实测 ~1 mm；但登台仍依赖 20° 工程缓坡而非 6 cm 直角台阶真实爬沿机构，且所有 MuJoCo 接触参数均为工程初值、尚未经真机留出遥测晋升。
+- 登台/爬沿模拟保真度边界：v2 真车场景自 2026-12-17 起通过每子步航向不变的轮-地各向异性接触帧对齐（纵向 6.0 / 侧向 0.60，工程初值）把满 duty 原地转向率恢复至 ~2.56 rad/s（贴近实车 ~2.4 rad/s 锚点）并支持 0–12 块布局，v2 零指令 5 s 出生静漂实测 ~1 mm；但登台仍依赖 20° 工程缓坡而非 6 cm 直角台阶真实爬沿机构，且所有 MuJoCo 接触参数、模拟车载相机预设、里程计漂移系数与领域随机化（DR）区间均为工程参数化模型、尚未经真机留出遥测晋升 `fidelity.json`。
 - legacy（默认）是 2D 简化物理：无翻覆/侧倾自由度；MBri 控制器的"倒车登台"是脚本化平移上台，不是真实爬沿动力学。
 - MuJoCo 最坏对撞仍有 ~27 mm 残余压入（接触参数扫描确认调不掉，需进一步接触模型工作）；v1 工程几何场景在走道角落仍保留历史记录的出生接触残余。
 
