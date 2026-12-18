@@ -16,7 +16,24 @@ public static class ControllerModes
     /// <summary>MBri 移植内置控制器 (场景 vehicles[].controller = "mbri")。</summary>
     public const string Mbri = VehicleControllers.Mbri;
 
+    /// <summary>内置陪练·激进推人 (场景 vehicles[].controller = "aggressor")。</summary>
+    public const string Aggressor = VehicleControllers.Aggressor;
+
+    /// <summary>内置陪练·极速清块 (场景 vehicles[].controller = "rusher")。</summary>
+    public const string Rusher = VehicleControllers.Rusher;
+
+    /// <summary>内置陪练·稳健守台 (场景 vehicles[].controller = "guardian")。</summary>
+    public const string Guardian = VehicleControllers.Guardian;
+
+    /// <summary>通用外部全赛程控制器 (Manual 模式, legacy/mujoco 及我方/对手对称可用)。</summary>
     public const string External = "external";
+
+    /// <summary>我方专属 MuJoCo SCORE_BLOCK RL 展演交接模式 (预推进到 SCORE_BLOCK 后注入 11 维观测)。</summary>
+    public const string ExternalExhibition = "external_exhibition";
+
+    /// <summary>属于场景内置非默认控制器档位（写入 vehicles[].controller，不启动子进程）。</summary>
+    public static bool IsScenarioBuiltIn(string? mode)
+        => mode is Mbri or Aggressor or Rusher or Guardian;
 }
 
 public static class DisplayModes
@@ -57,10 +74,26 @@ public sealed record ControllerProfile
 
     public double TimeoutMs { get; init; } = 100;
 
-    public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal);
+    /// <summary>分角色观测隔离模式（null/privileged = 特权真值；realistic = 严格剥离全局真值）。</summary>
+    public string? ObservationMode { get; init; }
+
+    /// <summary>分角色模拟车载相机预设（null/off = 关闭；mbri_yolo8 | fast_cam15 | ideal_pinhole）。</summary>
+    public string? CameraPreset { get; init; }
+
+    /// <summary>分角色相对里程计/IMU 预设（null/none = 关闭；wheel_odom | wheel_odom_imu）。</summary>
+    public string? LocalMotionMode { get; init; }
+
+    public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal)
+        || string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
+
+    /// <summary>我方 MuJoCo SCORE_BLOCK RL 展演模式（仍需外部命令与超时配置）。</summary>
+    public bool IsExhibition => string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
 
     /// <summary>MBri 移植内置控制器档 (不需要命令/超时, 不启动子进程)。</summary>
     public bool IsMbri => string.Equals(Mode, ControllerModes.Mbri, StringComparison.Ordinal);
+
+    /// <summary>非默认场景内置控制器档（mbri / aggressor / rusher / guardian，不需要命令/超时）。</summary>
+    public bool IsScenarioBuiltIn => ControllerModes.IsScenarioBuiltIn(Mode);
 }
 
 /// <summary>
@@ -262,6 +295,12 @@ public sealed record DesktopSettings
     /// </summary>
     public DevContact? DevContact { get; init; }
 
+    /// <summary>
+    /// 确定性领域随机化（DR）档位（null/off = 关闭；mild | heavy）。
+    /// 关闭时原样返回场景，既有比赛与回放身份逐位不变。
+    /// </summary>
+    public string? DomainRandomizationPreset { get; init; }
+
     public VisionSettings Vision { get; init; } = new();
 
     public ControllerProfile UsController { get; init; } = new();
@@ -388,9 +427,15 @@ public sealed record DesktopSettings
                 yield return $"settings: {name} must be present.";
                 continue;
             }
-            if (profile.Mode is not (ControllerModes.BuiltIn or ControllerModes.Mbri or ControllerModes.External))
+            if (profile.Mode is not (ControllerModes.BuiltIn or ControllerModes.Mbri
+                or ControllerModes.Aggressor or ControllerModes.Rusher or ControllerModes.Guardian
+                or ControllerModes.External or ControllerModes.ExternalExhibition))
             {
-                yield return $"settings: {name}.mode must be 'builtin', 'mbri' or 'external'.";
+                yield return $"settings: {name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'.";
+            }
+            if (name == "themController" && profile.IsExhibition)
+            {
+                yield return "settings: themController.mode 'external_exhibition' is only supported for usController.";
             }
             if (profile.IsExternal && string.IsNullOrWhiteSpace(profile.Command))
             {
@@ -400,6 +445,27 @@ public sealed record DesktopSettings
             {
                 yield return $"settings: {name}.timeoutMs must be between 1 and 5000.";
             }
+            if (!string.IsNullOrEmpty(profile.ObservationMode)
+                && !ObservationModes.IsKnown(profile.ObservationMode))
+            {
+                yield return $"settings: {name}.observationMode must be 'privileged' or 'realistic'.";
+            }
+            if (!string.IsNullOrEmpty(profile.CameraPreset)
+                && !CameraPresets.CliChoices.Contains(profile.CameraPreset))
+            {
+                yield return $"settings: {name}.cameraPreset must be 'off', 'mbri_yolo8', 'fast_cam15' or 'ideal_pinhole'.";
+            }
+            if (!string.IsNullOrEmpty(profile.LocalMotionMode)
+                && !LocalMotionModes.IsKnown(profile.LocalMotionMode))
+            {
+                yield return $"settings: {name}.localMotionMode must be 'none', 'wheel_odom' or 'wheel_odom_imu'.";
+            }
+        }
+
+        if (!string.IsNullOrEmpty(DomainRandomizationPreset)
+            && !DomainRandomizationPresets.CliPresets.Contains(DomainRandomizationPreset))
+        {
+            yield return "settings: domainRandomizationPreset must be 'off', 'mild' or 'heavy'.";
         }
 
         // 批2 比赛/场景覆盖: 全部可选; 缺省(null/空)通过 = 老配置逐位不变。
@@ -428,16 +494,16 @@ public sealed record DesktopSettings
 
     /// <summary>
     /// 把桌面控制器档位写进场景 <c>vehicles[].controller</c> (协议加性字段):
-    /// 仅显式选择"内置 MBri"的角色写入 "mbri"; builtin/external 保持场景原值
-    /// (external 由 driver 进程桥在运行时覆盖, 不占场景字段)。无 MBri 选择时
-    /// 原样返回同一场景 —— 既有场景序列化/回放身份逐位不变。
+    /// 仅显式选择场景内置非默认档（mbri / aggressor / rusher / guardian）的角色写入对应值;
+    /// builtin/external 保持场景原值 (external 由 driver 进程桥在运行时覆盖, 不占场景字段)。
+    /// 无此类选择时原样返回同一场景 —— 既有场景序列化/回放身份逐位不变。
     /// </summary>
     public Scenario ApplyControllerSelection(Scenario scenario)
     {
         ArgumentNullException.ThrowIfNull(scenario);
-        var usMbri = (UsController ?? new ControllerProfile()).IsMbri;
-        var themMbri = (ThemController ?? new ControllerProfile()).IsMbri;
-        if (!usMbri && !themMbri)
+        var usProfile = UsController ?? new ControllerProfile();
+        var themProfile = ThemController ?? new ControllerProfile();
+        if (!usProfile.IsScenarioBuiltIn && !themProfile.IsScenarioBuiltIn)
         {
             return scenario;
         }
@@ -446,15 +512,87 @@ public sealed record DesktopSettings
             return scenario;
         }
         var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
-        foreach (var (role, mbri) in new[] { (RoleNames.Us, usMbri), (RoleNames.Them, themMbri) })
+        foreach (var (role, controllerProfile) in new[] { (RoleNames.Us, usProfile), (RoleNames.Them, themProfile) })
         {
-            if (!mbri || !vehicles.TryGetValue(role, out var profile) || profile is null)
+            if (!controllerProfile.IsScenarioBuiltIn
+                || !vehicles.TryGetValue(role, out var vehicle)
+                || vehicle is null)
             {
                 continue;
             }
-            vehicles[role] = profile with { Controller = VehicleControllers.Mbri };
+            vehicles[role] = vehicle with { Controller = controllerProfile.Mode };
         }
         return scenario with { Vehicles = vehicles };
+    }
+
+    /// <summary>
+    /// 把桌面端分角色非特权观测模式、模拟车载相机与相对里程计/IMU 写入场景 vehicles[]。
+    /// 全部为默认档（privileged / off / none）时原样返回同一场景 —— 既有行为逐位不变。
+    /// </summary>
+    public Scenario ApplyPerceptionSelection(Scenario scenario)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        if (scenario.Vehicles is null || scenario.Vehicles.Count == 0)
+        {
+            return scenario;
+        }
+        var usProfile = UsController ?? new ControllerProfile();
+        var themProfile = ThemController ?? new ControllerProfile();
+        if (!HasPerceptionOverride(usProfile) && !HasPerceptionOverride(themProfile))
+        {
+            return scenario;
+        }
+
+        var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
+        foreach (var (role, cp) in new[] { (RoleNames.Us, usProfile), (RoleNames.Them, themProfile) })
+        {
+            if (!HasPerceptionOverride(cp) || !vehicles.TryGetValue(role, out var vehicle) || vehicle is null)
+            {
+                continue;
+            }
+            var updated = vehicle;
+            if (string.Equals(cp.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal))
+            {
+                updated = updated with { ObservationMode = ObservationModes.Realistic };
+            }
+            if (!string.IsNullOrEmpty(cp.CameraPreset)
+                && !string.Equals(cp.CameraPreset, CameraPresets.Off, StringComparison.Ordinal))
+            {
+                updated = updated with { Camera = new SimulatedCameraSpec { Preset = cp.CameraPreset } };
+            }
+            if (!string.IsNullOrEmpty(cp.LocalMotionMode)
+                && !string.Equals(cp.LocalMotionMode, LocalMotionModes.None, StringComparison.Ordinal))
+            {
+                updated = updated with { LocalMotion = new LocalMotionSpec { Mode = cp.LocalMotionMode } };
+            }
+            vehicles[role] = updated;
+        }
+        return scenario with { Vehicles = vehicles };
+    }
+
+    private static bool HasPerceptionOverride(ControllerProfile cp)
+        => string.Equals(cp.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal)
+            || (!string.IsNullOrEmpty(cp.CameraPreset) && !string.Equals(cp.CameraPreset, CameraPresets.Off, StringComparison.Ordinal))
+            || (!string.IsNullOrEmpty(cp.LocalMotionMode) && !string.Equals(cp.LocalMotionMode, LocalMotionModes.None, StringComparison.Ordinal));
+
+    /// <summary>
+    /// 按桌面 DR 档位执行确定性 Scenario -> Scenario 派生（matchIndex=0）。
+    /// 关闭（null/off）时原样返回同一场景与 null 摘要 —— 既有行为逐位不变。
+    /// </summary>
+    public Scenario ApplyDomainRandomization(Scenario scenario, out DomainRandomizationSummary? summary)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        var preset = string.IsNullOrEmpty(DomainRandomizationPreset)
+            ? DomainRandomizationPresets.Off
+            : DomainRandomizationPreset;
+        if (string.Equals(preset, DomainRandomizationPresets.Off, StringComparison.Ordinal))
+        {
+            summary = null;
+            return scenario;
+        }
+        var (derived, drSummary) = DomainRandomizer.Apply(scenario, preset, scenario.Seed, matchIndex: 0);
+        summary = drSummary;
+        return derived;
     }
 
     /// <summary>
@@ -648,7 +786,7 @@ public sealed record DesktopSettings
     /// 实例, 绝不跨场复用(与 VehicleSettings.ApplyVehicleOverrides 同样的"仅显式
     /// 非默认设置才生效"范围语义)。
     /// </summary>
-    public Func<IVisionAdapter?>? CreateVisionFactory()
+    public Func<IVisionAdapter?>? CreateVisionFactory(string? repoRoot = null, Action<string>? onNotice = null)
     {
         var vision = Vision ?? new VisionSettings();
         switch (vision.Source)
@@ -657,23 +795,36 @@ public sealed record DesktopSettings
                 return null;
             case VisionSources.VisionReplay:
             {
-                var package = VisionEvidencePackage.Load(vision.EvidencePath);
+                var evidencePath = DesktopPathResolver.ResolveDirectoryPath(
+                    vision.EvidencePath, Environment.CurrentDirectory, repoRoot);
+                var package = VisionEvidencePackage.Load(evidencePath);
                 var session = package.SelectSession(null);
                 return () => package.CreateAdapter(session, vision.MaxAgeMs);
             }
             case VisionSources.LiveBridge:
             {
+                var csvPath = DesktopPathResolver.ResolveFilePath(
+                    vision.CsvPath, Environment.CurrentDirectory, repoRoot);
                 // 预检一次让坏路径/非方言 CSV 在"应用设置"时暴露; 源带释放游标, 每场
                 // 必须从磁盘重读(第二次走 OS 缓存, 只剩解析成本), 不复用游标。
-                _ = CsvStreamSource.Load(vision.CsvPath);
-                return () => new LiveVisionBridge(CsvStreamSource.Load(vision.CsvPath), vision.MaxAgeMs);
+                _ = CsvStreamSource.Load(csvPath);
+                return () => new LiveVisionBridge(CsvStreamSource.Load(csvPath), vision.MaxAgeMs);
             }
             case VisionSources.LiveProcess:
             {
+                var workingDir = DesktopPathResolver.ResolveSubprocessWorkingDirectory(
+                    vision.ProcessCommand, repoRoot, Environment.CurrentDirectory, out var legacyNotice);
+                if (legacyNotice is not null)
+                {
+                    onNotice?.Invoke(legacyNotice);
+                }
                 // 预检: 启动一次进程源再立即释放 —— 坏命令行/进程起不来在"应用设置"时
                 // 响亮暴露(同 CSV 预检先例); 每场新起进程, 旧场适配器由 MatchSession 释放。
-                using var probe = ExternalProcessStreamSource.Start(vision.ProcessCommand);
-                return () => new LiveVisionBridge(ExternalProcessStreamSource.Start(vision.ProcessCommand), vision.MaxAgeMs);
+                using var probe = ExternalProcessStreamSource.Start(
+                    vision.ProcessCommand, workingDirectory: workingDir);
+                return () => new LiveVisionBridge(
+                    ExternalProcessStreamSource.Start(vision.ProcessCommand, workingDirectory: workingDir),
+                    vision.MaxAgeMs);
             }
             default:
                 throw new InvalidOperationException(

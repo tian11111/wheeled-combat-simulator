@@ -41,6 +41,17 @@ public partial class HudPanel : Control
     private Button? _restartThemButton;
     private Button? _editorButton;
     private Button? _openReplayButton;
+    private Button? _fastReplayButton;
+    private Button? _debugOverlayButton;
+    private bool _debugOverlayEnabled;
+
+    // ---------- 右下可折叠传感器通道数值表（仅开启 F3 调试叠加层时可见） ----------
+    private PanelContainer? _sensorDebugCard;
+    private Button? _sensorDebugToggleButton;
+    private PanelContainer? _sensorDebugWell;
+    private RichTextLabel? _sensorDebugBody;
+    private bool _sensorDebugCollapsed;
+    private string _lastDebugOverlayText = "";
     private Label? _controllerSource;
     private bool _controllerSourceWarning;
     private PanelContainer? _controllerStatusBox;
@@ -62,6 +73,7 @@ public partial class HudPanel : Control
     private Label? _replayTick;
     private HSlider? _timeline;
     private Button? _playButton;
+    private Button? _saveReplayButton;
 
     // ---------- 布局编辑器顶栏 + 底部上下文工具胶囊 ----------
     private PanelContainer? _editorBar;
@@ -117,6 +129,7 @@ public partial class HudPanel : Control
         BuildTelemetryCard();
         BuildOperatorCard();
         BuildEventCard();
+        BuildSensorDebugCard();
         BuildReplayBar();
         BuildEditorBars();
         BuildReviewBanner();
@@ -186,7 +199,7 @@ public partial class HudPanel : Control
     private void SyncModeVisibility()
     {
         if (_scoreboard is null || _telemetry is null || _operator is null || _events is null
-            || _replayBar is null || _editorBar is null || _editorContextBar is null
+            || _sensorDebugCard is null || _replayBar is null || _editorBar is null || _editorContextBar is null
             || _reviewBanner is null || _compactScroll is null)
         {
             return;
@@ -198,6 +211,7 @@ public partial class HudPanel : Control
             _telemetry.Visible = false;
             _operator.Visible = false;
             _events.Visible = false;
+            _sensorDebugCard.Visible = false;
             _replayBar.Visible = false;
             _editorBar.Visible = false;
             _editorContextBar.Visible = false;
@@ -215,6 +229,7 @@ public partial class HudPanel : Control
         _telemetry.Visible = showMatchHud;
         _operator.Visible = showMatchHud;
         _events.Visible = showMatchHud;
+        _sensorDebugCard.Visible = showMatchHud && _debugOverlayEnabled;
         if (_editorActive)
         {
             _replayBar.Visible = false;
@@ -231,7 +246,7 @@ public partial class HudPanel : Control
     private void LayoutCards()
     {
         if (_scoreboard is null || _telemetry is null || _operator is null || _events is null
-            || _replayBar is null || _editorBar is null || _editorContextBar is null
+            || _sensorDebugCard is null || _replayBar is null || _editorBar is null || _editorContextBar is null
             || _reviewBanner is null || _compactScroll is null || _compactContent is null)
         {
             return;
@@ -301,7 +316,7 @@ public partial class HudPanel : Control
         if (compact != _compactLayout)
         {
             _compactLayout = compact;
-            foreach (var card in new Control[] { _scoreboard, _telemetry, _operator, _events, _replayBar })
+            foreach (var card in new Control[] { _scoreboard, _telemetry, _operator, _events, _sensorDebugCard, _replayBar })
             {
                 card.Reparent(compact ? _compactContent : this, false);
             }
@@ -327,6 +342,13 @@ public partial class HudPanel : Control
             var evtH = _eventsCollapsed ? Math.Max(38f, _events.GetCombinedMinimumSize().Y) : 132f;
             PlaceCard(_events, 0, y, compactEvtW, evtH);
             y += evtH;
+            if (_sensorDebugCard.Visible)
+            {
+                y += gap;
+                var dbgH = _sensorDebugCollapsed ? Math.Max(38f, _sensorDebugCard.GetCombinedMinimumSize().Y) : 160f;
+                PlaceCard(_sensorDebugCard, 0, y, compactEvtW, dbgH);
+                y += dbgH;
+            }
             if (_replayBar.Visible)
             {
                 y += gap;
@@ -338,7 +360,7 @@ public partial class HudPanel : Control
             return;
         }
 
-        // 常规布局: 顶部居中赛况条 + 左上双车卡 + 右上操作台 + 左下可折叠事件流 + 底部回放条
+        // 常规布局: 顶部居中赛况条 + 左上双车卡 + 右上操作台 + 左下可折叠事件流 + 右下调试通道表 + 底部回放条
         var scoreX = left + (width - scoreboardWidth) * 0.5f;
         scoreX = Math.Clamp(scoreX, left + telemetryWidth + gap, left + width - operatorWidth - gap - scoreboardWidth);
         PlaceCard(_scoreboard, scoreX, top, scoreboardWidth, scoreboardHeight);
@@ -351,17 +373,28 @@ public partial class HudPanel : Control
             ? Math.Max(38f, _events.GetCombinedMinimumSize().Y)
             : Math.Min(154f, availableEventHeight);
         PlaceCard(_events, left, eventBottom - eventHeight, eventWidth, eventHeight);
+
+        if (_sensorDebugCard.Visible)
+        {
+            var debugTopFloor = top + operatorHeight + gap;
+            var availDebugH = Math.Max(38f, eventBottom - debugTopFloor);
+            var debugWidth = Math.Min(320f, Math.Max(operatorWidth, width * 0.27f));
+            var debugHeight = _sensorDebugCollapsed
+                ? Math.Max(38f, _sensorDebugCard.GetCombinedMinimumSize().Y)
+                : Math.Min(288f, availDebugH);
+            PlaceCard(_sensorDebugCard, left + width - debugWidth, eventBottom - debugHeight, debugWidth, debugHeight);
+        }
     }
 
     private void ExitCompactLayout()
     {
         _compactLayout = false;
         if (_scoreboard is null || _telemetry is null || _operator is null || _events is null
-            || _replayBar is null || _compactScroll is null)
+            || _sensorDebugCard is null || _replayBar is null || _compactScroll is null)
         {
             return;
         }
-        foreach (var card in new Control[] { _scoreboard, _telemetry, _operator, _events, _replayBar })
+        foreach (var card in new Control[] { _scoreboard, _telemetry, _operator, _events, _sensorDebugCard, _replayBar })
         {
             card.Reparent(this, false);
         }
@@ -551,22 +584,39 @@ public partial class HudPanel : Control
         _restartThemButton.TooltipText = "真实重启对手机器人回出发区，我方 +3 分 (T，仅实况进行/暂停)";
         refereeRow.AddChild(_restartThemButton);
 
-        // 模式工具行: 布局编辑 / 打开回放
+        // 模式工具行: 布局编辑 / 调试叠加
         var modeRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         modeRow.AddThemeConstantOverride("separation", 5);
         vbox.AddChild(modeRow);
 
-        _editorButton = MakeActionButton("布局编辑  E", UiButtonVariant.Secondary, UiTheme.AccentAmber, new Vector2(0, 28), padX: 8, padY: 4);
+        _editorButton = MakeActionButton("布局 E", UiButtonVariant.Secondary, UiTheme.AccentAmber, new Vector2(0, 28), padX: 6, padY: 4);
         _editorButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _editorButton.AddThemeFontSizeOverride("font_size", 11);
         _editorButton.TooltipText = "进入场地与能量块布局编辑模式 (E，仅实况发令前)";
         modeRow.AddChild(_editorButton);
 
-        _openReplayButton = MakeActionButton("打开回放  L", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 8, padY: 4);
+        _debugOverlayButton = MakeActionButton("调试 F3", UiButtonVariant.Secondary, UiTheme.AccentGreen, new Vector2(0, 28), padX: 6, padY: 4);
+        _debugOverlayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _debugOverlayButton.AddThemeFontSizeOverride("font_size", 11);
+        _debugOverlayButton.TooltipText = "切换 3D 传感器/速度矢量调试叠加层与通道数值表 (F3，实况与回放通用)";
+        modeRow.AddChild(_debugOverlayButton);
+
+        // 回放工具行: 打开回放 / 一键确定性推演进回放
+        var replayRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        replayRow.AddThemeConstantOverride("separation", 5);
+        vbox.AddChild(replayRow);
+
+        _openReplayButton = MakeActionButton("回放 L", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
         _openReplayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _openReplayButton.AddThemeFontSizeOverride("font_size", 11);
         _openReplayButton.TooltipText = "加载 CLI 录制的回放 JSON 文件 (L)";
-        modeRow.AddChild(_openReplayButton);
+        replayRow.AddChild(_openReplayButton);
+
+        _fastReplayButton = MakeActionButton("推演回放", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
+        _fastReplayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _fastReplayButton.AddThemeFontSizeOverride("font_size", 11);
+        _fastReplayButton.TooltipText = "后台按当前设置确定性推演完整对局并直接切入时间轴回放（不阻塞 UI，内置档与外部全赛程可用）";
+        replayRow.AddChild(_fastReplayButton);
 
         var sep = new HSeparator { MouseFilter = MouseFilterEnum.Ignore };
         vbox.AddChild(sep);
@@ -655,6 +705,124 @@ public partial class HudPanel : Control
         _eventsWell.AddChild(_eventsBody);
     }
 
+    // ---------- 右下可折叠传感器通道数值表（F3 调试叠加层） ----------
+
+    private void BuildSensorDebugCard()
+    {
+        _sensorDebugCard = MakeFloatingCard(new Vector2(248, 38), accentTop: UiTheme.AccentGreen, padX: 10, padY: 8);
+        _sensorDebugCard.Visible = false;
+        AddChild(_sensorDebugCard);
+
+        var vbox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 6);
+        _sensorDebugCard.AddChild(vbox);
+
+        var header = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        header.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(header);
+
+        UiTheme.CreateLabel(header, "传感器通道 · F3", 11, UiTheme.AccentGreen, UiTheme.SansSemiBold, expandX: true, clipText: false);
+        _sensorDebugToggleButton = MakeActionButton("▾ 收起", UiButtonVariant.Ghost, UiTheme.AccentGreen, new Vector2(0, 22), padX: 6, padY: 1);
+        _sensorDebugToggleButton.AddThemeFontSizeOverride("font_size", 10);
+        _sensorDebugToggleButton.TooltipText = "收起或展开传感器原始通道数值表（3D 叠加层保持显示）";
+        _sensorDebugToggleButton.Pressed += () => SetSensorDebugCollapsed(!_sensorDebugCollapsed);
+        header.AddChild(_sensorDebugToggleButton);
+
+        _sensorDebugWell = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _sensorDebugWell.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeBox(UiTheme.SurfaceInset, UiTheme.BorderSubtle, UiTheme.RadiusControl, 8, 6));
+        vbox.AddChild(_sensorDebugWell);
+
+        _sensorDebugBody = new RichTextLabel
+        {
+            BbcodeEnabled = true,
+            FitContent = false,
+            ScrollActive = true,
+            MouseFilter = MouseFilterEnum.Pass,
+            MouseForcePassScrollEvents = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _sensorDebugBody.AddThemeFontOverride("normal_font", UiTheme.MonoRegular);
+        _sensorDebugBody.AddThemeFontSizeOverride("normal_font_size", 11);
+        _sensorDebugBody.AddThemeColorOverride("default_color", UiTheme.TextPrimary);
+        _sensorDebugWell.AddChild(_sensorDebugBody);
+    }
+
+    public void SetSensorDebugCollapsed(bool collapsed)
+    {
+        _sensorDebugCollapsed = collapsed;
+        if (_sensorDebugWell is not null)
+        {
+            _sensorDebugWell.Visible = !collapsed;
+        }
+        if (_sensorDebugToggleButton is not null)
+        {
+            _sensorDebugToggleButton.Text = collapsed ? "▸ 展开" : "▾ 收起";
+            _sensorDebugToggleButton.TooltipText = collapsed ? "展开传感器通道数值表" : "收起传感器通道数值表";
+        }
+    }
+
+    public void ConfigureDebugOverlay(Action onToggle)
+    {
+        if (_debugOverlayButton is not null)
+        {
+            _debugOverlayButton.Pressed += onToggle;
+        }
+    }
+
+    public void ConfigureFastReplay(Action onRunFastReplay, Action onSaveReplay)
+    {
+        if (_fastReplayButton is not null)
+        {
+            _fastReplayButton.Pressed += onRunFastReplay;
+        }
+        if (_saveReplayButton is not null)
+        {
+            _saveReplayButton.Pressed += onSaveReplay;
+        }
+    }
+
+    public void SetFastReplayBusy(bool busy)
+    {
+        if (_fastReplayButton is not null)
+        {
+            _fastReplayButton.Disabled = busy;
+            _fastReplayButton.Text = busy ? "推演中…" : "推演回放";
+        }
+    }
+
+    public void UpdateDebugOverlay(bool enabled, DebugOverlayFrame? frame)
+    {
+        if (_debugOverlayEnabled != enabled)
+        {
+            _debugOverlayEnabled = enabled;
+            if (_debugOverlayButton is not null)
+            {
+                _debugOverlayButton.Text = enabled ? "调试 ● F3" : "调试 F3";
+                UiTheme.StyleButton(_debugOverlayButton,
+                    enabled ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                    UiTheme.AccentGreen, active: enabled, padX: 6, padY: 4);
+            }
+            SyncModeVisibility();
+        }
+        if (!enabled || frame is null || _sensorDebugBody is null)
+        {
+            return;
+        }
+        var text = DebugOverlayProjection.FormatChannelTableBbcode(frame);
+        if (text != _lastDebugOverlayText)
+        {
+            _lastDebugOverlayText = text;
+            _sensorDebugBody.Text = text;
+        }
+    }
+
     // ---------- 底部回放条 ----------
 
     private void BuildReplayBar()
@@ -699,6 +867,12 @@ public partial class HudPanel : Control
             FocusMode = FocusModeEnum.None,
         };
         hbox.AddChild(_timeline);
+
+        _saveReplayButton = MakeActionButton("保存", UiButtonVariant.Secondary, UiTheme.AccentGreen, new Vector2(60, 28), padX: 8, padY: 2);
+        _saveReplayButton.AddThemeFontSizeOverride("font_size", 11);
+        _saveReplayButton.TooltipText = "将当前时间轴回放另存为标准 sim-replay-v1 JSON 文件";
+        hbox.AddChild(_saveReplayButton);
+
         _replayBar.Visible = false;
     }
 

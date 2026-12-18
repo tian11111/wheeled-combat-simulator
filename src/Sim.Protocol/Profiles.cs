@@ -218,14 +218,31 @@ public sealed class SensorProfileJsonConverter : JsonConverter<SensorProfile>
 /// <summary>
 /// 场景级内置控制器选择 (协议加法, vehicles[].controller 字段共用的取值域):
 /// 省略/null = <c>builtin</c> 既有内置 FSM 路径逐位不变; <c>mbri</c> = MBri 移植
-/// 控制器。外部进程控制器不经场景字段 (CLI --controller-*/桌面进程桥携带命令与
-/// 超时), 因此这里不出现 external。
+/// 控制器; <c>aggressor</c>/<c>rusher</c>/<c>guardian</c> = 3 档纯 C# 内置陪练风格。
+/// 外部进程控制器不经场景字段 (CLI --controller-*/桌面进程桥携带命令与超时),
+/// 因此这里不出现 external。
 /// </summary>
 public static class VehicleControllers
 {
     public const string BuiltIn = "builtin";
 
     public const string Mbri = "mbri";
+
+    /// <summary>陪练·激进推人：登台后优先追击并强推对手。</summary>
+    public const string Aggressor = "aggressor";
+
+    /// <summary>陪练·极速清块：以最快节奏锁定并高速清空增益块，避开无效缠斗。</summary>
+    public const string Rusher = "rusher";
+
+    /// <summary>陪练·稳健守台：高安全台沿留白、占据台心反击并防自掉台。</summary>
+    public const string Guardian = "guardian";
+
+    /// <summary>所有合法的场景级内置控制器取值（固定顺序）。</summary>
+    public static readonly string[] All = [BuiltIn, Mbri, Aggressor, Rusher, Guardian];
+
+    /// <summary>判断是否为合法的场景级内置控制器标识（区分大小写）。</summary>
+    public static bool IsKnown(string? controller)
+        => controller is BuiltIn or Mbri or Aggressor or Rusher or Guardian;
 }
 
 /// <summary>
@@ -304,6 +321,30 @@ public sealed record VehicleProfile
     /// <summary>The real sensor layout of this vehicle.</summary>
     public SensorProfile? Sensors { get; init; }
 
+    /// <summary>
+    /// Controller observation isolation mode (additive; null/omitted = privileged legacy behavior).
+    /// Set to <see cref="ObservationModes.Realistic"/> to strictly strip global truth from Observation.
+    /// </summary>
+    public string? ObservationMode { get; init; }
+
+    /// <summary>Optional deterministic onboard simulated camera specification (null = disabled).</summary>
+    public SimulatedCameraSpec? Camera { get; init; }
+
+    /// <summary>Optional onboard local motion (wheel odometry / IMU) specification (null = disabled).</summary>
+    public LocalMotionSpec? LocalMotion { get; init; }
+
+    /// <summary>
+    /// Optional chassis steering pull / left-right motor mismatch bias (rad/s at full forward speed, [-1, 1]).
+    /// Zero or null keeps legacy/MuJoCo behavior bit-identical; inactive when commanded speed is zero.
+    /// </summary>
+    public double? TurnBias { get; init; }
+
+    /// <summary>Optional additive lighting/calibration DC bias on gray channels ([-200, 200]); null/0 = off.</summary>
+    public double? GrayBias { get; init; }
+
+    /// <summary>Optional additive calibration DC bias on IR channels ([-0.25, 0.25]); null/0 = off.</summary>
+    public double? IrBias { get; init; }
+
     /// <summary>Default profile; mirrors the legacy DEFAULT_VEHICLE (sensors: legacy14).</summary>
     public static VehicleProfile Default { get; } = new()
     {
@@ -317,12 +358,12 @@ public sealed record VehicleProfile
             yield return "vehicle profile id must not be empty.";
         }
 
-        if (Controller is not null
-            && !string.Equals(Controller, VehicleControllers.BuiltIn, StringComparison.Ordinal)
-            && !string.Equals(Controller, VehicleControllers.Mbri, StringComparison.Ordinal))
+        if (Controller is not null && !VehicleControllers.IsKnown(Controller))
         {
             yield return $"vehicle profile '{Id}': controller must be "
-                + $"'{VehicleControllers.BuiltIn}' or '{VehicleControllers.Mbri}', got '{Controller}'.";
+                + $"'{VehicleControllers.BuiltIn}', '{VehicleControllers.Mbri}', "
+                + $"'{VehicleControllers.Aggressor}', '{VehicleControllers.Rusher}' or '{VehicleControllers.Guardian}', "
+                + $"got '{Controller}'.";
         }
 
         string[] PositiveNames =
@@ -368,6 +409,37 @@ public sealed record VehicleProfile
             {
                 yield return $"vehicle profile '{Id}': {error}";
             }
+        }
+
+        if (ObservationMode is not null && !ObservationModes.IsKnown(ObservationMode))
+        {
+            yield return $"vehicle profile '{Id}': observationMode must be '{ObservationModes.Privileged}' or '{ObservationModes.Realistic}', got '{ObservationMode}'.";
+        }
+        if (Camera is not null)
+        {
+            foreach (var error in Camera.Validate())
+            {
+                yield return $"vehicle profile '{Id}': {error}";
+            }
+        }
+        if (LocalMotion is not null)
+        {
+            foreach (var error in LocalMotion.Validate())
+            {
+                yield return $"vehicle profile '{Id}': {error}";
+            }
+        }
+        if (TurnBias is { } turnBias && (!double.IsFinite(turnBias) || turnBias < -1.0 || turnBias > 1.0))
+        {
+            yield return $"vehicle profile '{Id}': turnBias must be in [-1, 1].";
+        }
+        if (GrayBias is { } grayBias && (!double.IsFinite(grayBias) || grayBias < -200 || grayBias > 200))
+        {
+            yield return $"vehicle profile '{Id}': grayBias must be in [-200, 200].";
+        }
+        if (IrBias is { } irBias && (!double.IsFinite(irBias) || irBias < -0.25 || irBias > 0.25))
+        {
+            yield return $"vehicle profile '{Id}': irBias must be in [-0.25, 0.25].";
         }
     }
 

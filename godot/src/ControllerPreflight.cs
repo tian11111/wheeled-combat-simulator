@@ -24,10 +24,139 @@ public sealed record ControllerPreflightResult(bool Ok, string Message)
 {
     /// <summary>失败类别（见 <see cref="ControllerPreflightKinds"/>）；通过时为空串。</summary>
     public string FailureKind { get; init; } = "";
+
+    /// <summary>旧版 ../ 相对路径兼容提示（有值时建议用户迁到仓库根相对路径）。</summary>
+    public string? LegacyPathNotice { get; init; }
 }
 
 public static class ControllerPreflight
 {
+    /// <summary>
+    /// 按控制器配置形态构造合法预检帧：特权模式含 opponent/objects/robot 坐标；
+    /// 非特权（realistic）模式严格剥离全局真值，并在启用模拟相机/里程计时附带合法样例帧，
+    /// 确保纯感知策略与特权策略均可按真实比赛协议完成握手。
+    /// </summary>
+    public static Observation BuildProbeObservation(ControllerProfile? profile, string role = RoleNames.Us)
+    {
+        var safeRole = RoleNames.IsKnownRole(role) ? role : RoleNames.Us;
+        var isRealistic = string.Equals(profile?.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal);
+        var hasCamera = !string.IsNullOrEmpty(profile?.CameraPreset)
+            && !string.Equals(profile!.CameraPreset, CameraPresets.Off, StringComparison.Ordinal);
+        var hasLocalMotion = !string.IsNullOrEmpty(profile?.LocalMotionMode)
+            && !string.Equals(profile!.LocalMotionMode, LocalMotionModes.None, StringComparison.Ordinal);
+
+        CameraFrame? sampleCamera = hasCamera
+            ? new CameraFrame
+            {
+                Sequence = 0,
+                Status = CameraFrame.StatusNoTarget,
+                CaptureT = 0,
+                SimT = 0,
+                AgeMs = 0,
+                FrameWidth = profile!.CameraPreset == CameraPresets.MbriYolo8 ? 320 : 640,
+                FrameHeight = profile.CameraPreset == CameraPresets.MbriYolo8 ? 240 : 480,
+                FovDeg = profile.CameraPreset == CameraPresets.FastCam15 ? 80 : 90,
+                MaxRange = profile.CameraPreset == CameraPresets.MbriYolo8 ? 2.6 : 3.0,
+                SelectedTargetIndex = null,
+                DetectionCount = 0,
+                Detections = [],
+            }
+            : null;
+
+        LocalMotionView? sampleMotion = hasLocalMotion
+            ? new LocalMotionView
+            {
+                Mode = profile!.LocalMotionMode!,
+                Vx = 0,
+                Wz = 0,
+                OdomX = 0,
+                OdomY = 0,
+                OdomTh = 0,
+                GyroZ = profile.LocalMotionMode == LocalMotionModes.WheelOdomImu ? 0 : null,
+                YawDelta = profile.LocalMotionMode == LocalMotionModes.WheelOdomImu ? 0 : null,
+            }
+            : null;
+
+        var sensors = new LegacySensors
+        {
+            GrayFront = 1000,
+            GrayRear = 1000,
+            GrayLeft = 1000,
+            GrayRight = 1000,
+            ShovelUnderLeft = 1,
+            ShovelUnderRight = 1,
+            Front = 0,
+            Rear = 0,
+        };
+        var rawSensors = new Dictionary<string, double>
+        {
+            ["gray_front"] = 1000,
+            ["gray_rear"] = 1000,
+            ["gray_left"] = 1000,
+            ["gray_right"] = 1000,
+            ["shovel_under_left"] = 1,
+            ["shovel_under_right"] = 1,
+        };
+
+        if (isRealistic)
+        {
+            return new Observation
+            {
+                RequestId = 1,
+                Tick = 0,
+                T = 0,
+                Timer = 120,
+                Role = safeRole,
+                Scores = new Scores(),
+                ObservationMode = ObservationModes.Realistic,
+                Robot = new RobotView { Vehicle = new VehicleProfile() },
+                Sensors = sensors,
+                RawSensors = rawSensors,
+                SensorLayout = SensorProfiles.WheeledCombat11,
+                Opponent = null,
+                Objects = null,
+                Camera = sampleCamera,
+                LocalMotion = sampleMotion,
+            };
+        }
+
+        return new Observation
+        {
+            RequestId = 1,
+            Tick = 0,
+            T = 0,
+            Timer = 120,
+            Role = safeRole,
+            Scores = new Scores(),
+            Robot = new RobotView
+            {
+                X = 1.9,
+                Y = 1.9,
+                Th = 0,
+                OnPlatform = true,
+                State = "MANUAL",
+                Action = "预检握手",
+                Vehicle = new VehicleProfile(),
+            },
+            Opponent = new OpponentView
+            {
+                X = 1.9,
+                Y = 2.5,
+                Th = Math.PI,
+                OnPlatform = true,
+                State = "SEARCH",
+            },
+            Sensors = sensors,
+            RawSensors = rawSensors,
+            Objects = new ObjectSet(),
+            Camera = sampleCamera,
+            LocalMotion = sampleMotion,
+        };
+    }
+
+    public static Observation BuildProbeObservation(string role = RoleNames.Us)
+        => BuildProbeObservation(profile: null, role: role);
+
     /// <summary>
     /// Probes one controller profile with the exact bridge semantics a real
     /// match uses (same JSONL contract, same timeout, same fault categories).
@@ -36,45 +165,74 @@ public static class ControllerPreflight
     /// timeout, dead process) fails the probe. The probe process is always
     /// reaped before returning.
     /// </summary>
-    public static ControllerPreflightResult Run(ControllerProfile profile)
+    public static ControllerPreflightResult Run(
+        ControllerProfile profile,
+        string role = RoleNames.Us,
+        string? repoRoot = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         if (!profile.IsExternal || string.IsNullOrWhiteSpace(profile.Command))
         {
-            return new(true, "内置 FSM 无需预检");
+            return new(true, profile.IsMbri ? "内置 MBri 无需预检" : "内置 FSM 无需预检");
         }
+        var workingDir = DesktopPathResolver.ResolveSubprocessWorkingDirectory(
+            profile.Command, repoRoot, Environment.CurrentDirectory, out var legacyNotice);
         ExternalControllerBridge? bridge = null;
         try
         {
-            bridge = ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs);
-            var action = bridge.Decide(new Observation { RequestId = 1 });
+            bridge = ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs, workingDir);
+            var action = bridge.Decide(BuildProbeObservation(profile, role));
             if (bridge.Faults > 0)
             {
                 // 被丢弃的应答(非法动作行/答了别的 requestId)优先: 它比随后的应答超时
                 // 更能说明控制器坏了。
                 if (bridge.LastProtocolFault.Length > 0)
                 {
-                    return new(false, bridge.LastProtocolFault) { FailureKind = ControllerPreflightKinds.Protocol };
+                    return new(false, bridge.LastProtocolFault)
+                    {
+                        FailureKind = ControllerPreflightKinds.Protocol,
+                        LegacyPathNotice = legacyNotice,
+                    };
                 }
                 // 进程已退出(开始写之后才死)也算启动类确定性失败, 不能落进"加载慢"的超时桶。
                 if (!bridge.IsRunning)
                 {
                     var dead = bridge.LastFault.Length > 0 ? bridge.LastFault : "控制器进程已退出";
-                    return new(false, dead) { FailureKind = ControllerPreflightKinds.Launch };
+                    return new(false, dead)
+                    {
+                        FailureKind = ControllerPreflightKinds.Launch,
+                        LegacyPathNotice = legacyNotice,
+                    };
                 }
                 var message = bridge.LastFault.Length > 0 ? bridge.LastFault : "控制器未按协议应答";
-                return new(false, message) { FailureKind = ClassifyFault(bridge.LastFault) };
+                return new(false, message)
+                {
+                    FailureKind = ClassifyFault(bridge.LastFault),
+                    LegacyPathNotice = legacyNotice,
+                };
             }
             if (!double.IsFinite(action.V) || !double.IsFinite(action.W))
             {
-                return new(false, "控制器返回非有限动作") { FailureKind = ControllerPreflightKinds.Protocol };
+                return new(false, "控制器返回非有限动作")
+                {
+                    FailureKind = ControllerPreflightKinds.Protocol,
+                    LegacyPathNotice = legacyNotice,
+                };
             }
-            return new(true, $"握手成功 v={action.V:0.###} w={action.W:0.###}");
+            var noteSuffix = RobotAction.NormalizeNote(action.Note) is { } note ? $" · {note}" : "";
+            return new(true, $"握手成功 v={action.V:0.###} w={action.W:0.###}{noteSuffix}")
+            {
+                LegacyPathNotice = legacyNotice,
+            };
         }
         catch (Exception error)
         {
             // 启动失败（坏命令行/文件不存在/无权限）是确定性失败。
-            return new(false, error.Message) { FailureKind = ControllerPreflightKinds.Launch };
+            return new(false, error.Message)
+            {
+                FailureKind = ControllerPreflightKinds.Launch,
+                LegacyPathNotice = legacyNotice,
+            };
         }
         finally
         {

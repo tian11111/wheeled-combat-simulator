@@ -179,7 +179,7 @@ internal static class MujocoModel
         Actuators(sb);
         sb.Append("</mujoco>");
         var xml = sb.ToString();
-        return (xml, used, Hash(xml, used));
+        return (xml, used, Hash(xml, used, wheelContact.ResolvedLateralSlide(isV2)));
     }
 
     /// <summary>资产在 MJCF 里的 mesh 名与逻辑文件名(v2)。</summary>
@@ -269,14 +269,14 @@ internal static class MujocoModel
     }
 
     /// <summary>
-    /// ModelSha256 = SHA256( xml ‖ 各资产[按名字升序: 名字 ‖ 8 字节小端长度 ‖ 字节] )。
-    /// 无资产时退化为 SHA256(xml), v1 的既有哈希因此逐位不变。名字与长度入哈希是为了
-    /// 让"换名/换绑定/截断拼接"都会改变身份, 而不只是内容字节本身。
+    /// ModelSha256 = SHA256( xml ‖ 各资产[按名字升序: 名字 ‖ 8 字节小端长度 ‖ 字节] ‖ 可选各向异性标签 )。
+    /// 无资产且未启用各向异性接触(v1 默认路径)时退化为 SHA256(xml), v1 的既有哈希因此逐位不变。
+    /// v2 默认启用轮-地各向异性侧向摩擦时把 "|aniso-lat=…" 纳入身份哈希, 避免与旧各向同性回放静默失配。
     /// </summary>
-    private static string Hash(string xml, IReadOnlyList<MujocoMeshAsset> assets)
+    private static string Hash(string xml, IReadOnlyList<MujocoMeshAsset> assets, double? lateralSlide)
     {
         var payload = Encoding.UTF8.GetBytes(xml);
-        if (assets.Count == 0)
+        if (assets.Count == 0 && lateralSlide is null)
         {
             return Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
         }
@@ -290,6 +290,11 @@ internal static class MujocoModel
             BinaryPrimitives.WriteInt64LittleEndian(length, asset.Bytes.Length);
             sha.TransformBlock(length, 0, length.Length, null, 0);
             sha.TransformBlock(asset.Bytes, 0, asset.Bytes.Length, null, 0);
+        }
+        if (lateralSlide is double lat)
+        {
+            var tag = Encoding.UTF8.GetBytes($"|aniso-lat={N(lat)}");
+            sha.TransformBlock(tag, 0, tag.Length, null, 0);
         }
         sha.TransformFinalBlock([], 0, 0);
         return Convert.ToHexString(sha.Hash!).ToLowerInvariant();

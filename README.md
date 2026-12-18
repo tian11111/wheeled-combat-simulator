@@ -16,14 +16,18 @@ dotnet test                                    # 运行回归测试
 # 无头比赛(内置 FSM)
 dotnet run --project src/Sim.Cli -- match --seed 42
 
-# AI agent 无头批量仿真(多种子并行, JSONL 机器可读, 不启动 Godot)
-dotnet run --project src/Sim.Cli -- batch --seeds 1,2,3,4 --parallelism 4 --duration 3
+# AI agent 无头批量仿真(多种子并行, JSONL 机器可读, 支持条件自动录回放)
+dotnet run --project src/Sim.Cli -- batch --seeds 1,2,3,4 --parallelism 4 \
+  --builtin-us rusher --builtin-them guardian --record-on loss,fault --replay-dir tmp/replays
 # → stdout 每个输入种子一行 sim-batch-result-v1 JSON(输入顺序), 退出码 0/1/2
-#   详见 docs/CLI.md 的 batch 章节
+#   一键多陪练对手 × 红蓝换边轮巡见 tools/gauntlet/run_gauntlet.py (docs/CLI.md)
 
-# 接入外部 Python 策略(我方)
+# 接入外部 Python 策略(我方: 示例特权策略 / 纯感知标杆策略)
 dotnet run --project src/Sim.Cli -- match --seed 42 \
   --controller-us "python controllers/example_controller.py"
+dotnet run --project src/Sim.Cli -- match --seed 42 \
+  --controller-us "python -X utf8 controllers/realistic_example_controller.py" \
+  --builtin-them guardian --obs-mode-us realistic --camera-us mbri_yolo8 --dr mild
 
 # 录制并校验回放(确定性证据)
 dotnet run --project src/Sim.Cli -- replay-record --seed 42 --out replays/seed-42.json
@@ -62,7 +66,7 @@ godot --path godot -- --scenario-path scenarios/wushu-ring-2026.json      # 加�
 
 桌面端采用统一深色精密赛控台（`UiTheme.cs`）视觉体系，覆盖四块核心界面：
 
-- **比赛主界面与回放**：顶部居中赛况条（模式、阶段胶囊、等宽比分与倒计时）、左上双车遥测与明细卡、右上全按钮化操作台（发令/暂停/重置/蓝红重启/镜头/编辑/回放/设置/复盘，同时保留全部快捷键）、左下可折叠实时事件流与底部单色回放控制条。
+- **比赛主界面与回放**：顶部居中赛况条（模式、阶段胶囊、等宽比分与倒计时）、左上双车遥测与明细卡、右上全按钮化操作台（发令/暂停/重置/蓝红重启/镜头/编辑/调试 F3/打开回放/一键后台确定性「推演回放」/设置/复盘，同时保留全部快捷键）、左下可折叠实时事件流、右下可折叠 14 路传感器调试表与底部单色回放控制条（含一键保存回放）。
 - **布局编辑模式（`E` 键）**：单行纤细顶栏 + 底部居中浮动上下文工具胶囊（`+ 添加块 B`、`切类型 K`、`删除块 Del`、`吸附 S`、`±5° 旋转`），支持鼠标点选拖动、网格吸附、Ctrl+Z/Y 撤销重做以及保存/重载 `arena-layout-v1` JSON；机器人可导入 `.glb/.gltf` 外观模型（仅渲染层）。
 - **系统设置弹窗（`F10`）**：宽屏左侧三分组导航栏（7 个配置页签，窄屏自动切回顶部横条），支持显示与窗口、全部已登记仿真参数、外部 Python/C# JSONL 控制器、小车/传感器/外观、视觉源、能量块及比赛场景覆盖；显示设置即时生效，其余设置应用后自动重开当前对局（回放/布局编辑中挂到下一场或 F5）。
 - **实车记录复盘**：独立只读查看巡台 CSV、`real-match-v1` JSON 位姿投影、灰度/铲下采样曲线及人工静止区间参考点；打开期间临时隐藏冻结的原比赛 HUD 并在顶部居中显示复盘模式条，绝不驱动仿真内核（详见 [`docs/REAL_MATCH_REVIEW.md`](docs/REAL_MATCH_REVIEW.md)）。
@@ -76,6 +80,15 @@ godot --path godot -- --scenario-path scenarios/wushu-ring-2026.json      # 加�
 | ![桌面实车记录复盘](docs/images/desktop-real-review.png) |
 
 详见 `godot/README.md`。
+
+## 快速运行
+
+Windows 桌面端一键环境自检与启动（自动定位便携 `.NET 8 SDK`、绕过 WinGet 软链找到真实 Godot 4 .NET 可执行文件并检测 Python UTF-8）：
+
+```powershell
+.\scripts\run-desktop.ps1 -Check
+.\scripts\run-desktop.ps1 -Build
+```
 
 无头跨端一致性校验（与 Sim.Cli `replay-check` 语义一致，比对最终比分/结束原因/末帧/事件指纹）：
 
@@ -96,8 +109,10 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 | `src/Sim.Calibration` | 纯标定库（物理拟合器/mount 门控评估/传感器回放评估器/报告指纹），无 IO 副作用于内核 |
 | `src/Sim.Tests` | xUnit 回归 |
 | `godot/` | Godot 4 .NET 桌面壳（已编译验证，见 `godot/README.md`） |
-| `controllers/` | 示例外部策略（JSONL stdio） |
-| `scenarios/` | 固定布局回归场景 |
+| `controllers/` | 示例外部策略（`example_controller.py` 与纯感知标杆 `realistic_example_controller.py`） |
+| `scripts/` | 桌面端一键启动与环境自检脚本（`run-desktop.ps1`） |
+| `scenarios/` | 固定布局回归场景与 `scenarios/sparring/` 非对称陪练模板 |
+| `tools/gauntlet/` | 一键多对手 × 红蓝换边 × DR × 多硬件对比矩阵轮巡压测与失败回放聚合脚本 |
 | `telemetry/` | 真机遥测实验规范与模板（数据在 `telemetry/data/`，不入库） |
 | `replays/` | 回放文件（不入库） |
 | `tools/legacy-baseline.js` | 从旧原型再生成回归基线 |
@@ -115,19 +130,19 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 
 ## 已知局限
 
-以下是项目的真实能力边界（2026-10-03），按对用户的影响排序：
+以下是项目的真实能力边界（2026-12-17 核对），按对用户的影响排序：
 
 **强化学习（试点）**
 
 - RL 策略整体仍**不敌内置 FSM**：历史多轮训练的盲验/门槛未通过（详见上文 RL 试点小节与归档报告）。物理域校准后所有旧 checkpoint 失效；最新探索轮（随机块域随机化 + aggression 奖励变体）产出了项目首个过 gate 的 checkpoint（推块数追平 FSM、掉台更少），但训练后期会衰减回"保台读秒"的保守策略，奖励侧修法已确认收益递减，根治需要行为克隆热启动等结构手段（未立项）。
-- RL 的 11 维观测包含仿真真值块坐标（特权状态），训练出的策略**不能直接部署到真机**；外部 RL 控制器只在 MuJoCo 场景可用（legacy 场景明确拒绝并回退内置 FSM）。
+- RL 的 11 维观测包含仿真真值块坐标（特权状态），训练出的策略**不能直接部署到真机**；桌面端已将「外部全赛程（Manual）」与「外部 RL 展演（SCORE_BLOCK）」拆分为独立档位，其中 RL 展演仍只在 MuJoCo 场景可用（legacy 场景明确拒绝并回退内置 FSM）。
 - RL 与物理参数强耦合：物理标定/模型一变，旧 checkpoint 全部失效，需要重训（2026-10 已发生一次）。
 
 **上台与运动保真度**
 
-- 登台/爬沿模拟保真度不足：v2 真车场景的原地转向只有 ~1.2 rad/s（真车实测 ~2.4 rad/s），根因是 MuJoCo 各向同性接触摩擦无法表达真车胎纹的各向异性，属建模缺口；登台依赖 20° 工程缓坡，不是真实爬沿机构。
+- 登台/爬沿模拟保真度边界：v2 真车场景自 2026-12-17 起通过每子步航向不变的轮-地各向异性接触帧对齐（纵向 6.0 / 侧向 0.60，工程初值）把满 duty 原地转向率恢复至 ~2.56 rad/s（贴近实车 ~2.4 rad/s 锚点）并支持 0–12 块布局，v2 零指令 5 s 出生静漂实测 ~1 mm；但登台仍依赖 20° 工程缓坡而非 6 cm 直角台阶真实爬沿机构，且所有 MuJoCo 接触参数、模拟车载相机预设、里程计漂移系数与领域随机化（DR）区间均为工程参数化模型、尚未经真机留出遥测晋升 `fidelity.json`。
 - legacy（默认）是 2D 简化物理：无翻覆/侧倾自由度；MBri 控制器的"倒车登台"是脚本化平移上台，不是真实爬沿动力学。
-- MuJoCo 最坏对撞仍有 ~27 mm 残余压入（接触参数扫描确认调不掉，需接触模型层工作）；出生瞬间有 ~0.45 m 的接触解算蠕爬残余。
+- MuJoCo 最坏对撞仍有 ~27 mm 残余压入（接触参数扫描确认调不掉，需进一步接触模型工作）；v1 工程几何场景在走道角落仍保留历史记录的出生接触残余。
 
 **控制器**
 

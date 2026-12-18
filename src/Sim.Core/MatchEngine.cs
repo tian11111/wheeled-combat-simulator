@@ -73,7 +73,14 @@ public sealed class MatchEngine : IDisposable
     /// </summary>
     private MbriFsmController? _mbriUs;
     private MbriFsmController? _mbriThem;
+    private readonly SimulatedCameraRuntime? _cameraUs;
+    private readonly SimulatedCameraRuntime? _cameraThem;
+    private readonly LocalMotionRuntime? _localMotionUs;
+    private readonly LocalMotionRuntime? _localMotionThem;
     private readonly IVisionAdapter _vision;
+
+    /// <summary>Optional domain-randomization audit summary attached by CLI/host for replay headers.</summary>
+    public DomainRandomizationSummary? DomainRandomization { get; set; }
 
     private MatchControlPhase _phase = MatchControlPhase.Prep;
     private double _prepRemaining = 60;
@@ -149,10 +156,22 @@ public sealed class MatchEngine : IDisposable
         _them.Fsm.Timer = matchDuration;
 
         _events = new EventBus();
+        _cameraUs = CameraPresets.IsEnabled(usVehicle.Camera)
+            ? new SimulatedCameraRuntime(scenario.Seed, isUs: true, scenario.Field.TickSeconds, usVehicle.Camera!, usVehicle)
+            : null;
+        _cameraThem = CameraPresets.IsEnabled(themVehicle.Camera)
+            ? new SimulatedCameraRuntime(scenario.Seed, isUs: false, scenario.Field.TickSeconds, themVehicle.Camera!, themVehicle)
+            : null;
+        _localMotionUs = LocalMotionModes.IsEnabled(usVehicle.LocalMotion)
+            ? new LocalMotionRuntime(scenario.Seed, isUs: true, usVehicle.LocalMotion!, _us)
+            : null;
+        _localMotionThem = LocalMotionModes.IsEnabled(themVehicle.LocalMotion)
+            ? new LocalMotionRuntime(scenario.Seed, isUs: false, themVehicle.LocalMotion!, _them)
+            : null;
         // 场景级控制器选择 (协议加法): "mbri" 才构造移植控制器, 其余走既有
         // FsmController 路径 —— 省略 vehicles[].controller 的场景零变化。
-        _mbriUs = UsesMbri(usVehicle) ? CreateMbriController() : null;
-        _mbriThem = UsesMbri(themVehicle) ? CreateMbriController() : null;
+        _mbriUs = UsesMbri(usVehicle) ? CreateMbriController(isUs: true) : null;
+        _mbriThem = UsesMbri(themVehicle) ? CreateMbriController(isUs: false) : null;
         var context = new PhysicsBackendContext(scenario, _field, _params, _us, _them, _blocks, _events,
             AntiStallPhase(scenario.Seed, RoleNames.Us), AntiStallPhase(scenario.Seed, RoleNames.Them));
         if (scenario.Physics?.Backend == PhysicsSpec.Mujoco)
@@ -177,11 +196,15 @@ public sealed class MatchEngine : IDisposable
         }
         _sensors = new SensorSampler(_field, _params, _us, _them, _blocks, scenario.Seed, () => SimStepIndex, _physics);
         _fsm = new FsmController(_field, _physics, _params, () => _rng.Next(), _us, _them, _blocks, _events,
-            _vision, OnBothDone, onAutoRestart: r => RestartRobotCore(r.Role, recordCommand: false));
+            _vision, OnBothDone, onAutoRestart: r => RestartRobotCore(r.Role, recordCommand: false),
+            usStyle: SparringStyle.ForController(usVehicle.Controller),
+            themStyle: SparringStyle.ForController(themVehicle.Controller));
 
         // resetAll tail: refresh sensors once so PREP-phase views show real data.
         _sensors.SampleSensorsFor(_us);
         _sensors.SampleSensorsFor(_them);
+        _cameraUs?.Update(0, 0, _us, _them, _blocks, _field);
+        _cameraThem?.Update(0, 0, _them, _us, _blocks, _field);
     }
 
     /// <summary>
@@ -194,15 +217,28 @@ public sealed class MatchEngine : IDisposable
     private MbriFsmController? MbriFor(RobotRuntime r) => r.IsUs ? _mbriUs : _mbriThem;
 
     /// <summary>
-    /// MBri 控制器工厂 + P2 视觉源接线: 视觉追击输入 = ObjectSet 真值投影
-    /// (特权观测, 语义披露见 MbriVisionProjector 头注释)。仅在 mbri 场景调用;
-    /// 其余路径 (含 replays/seed-42 基线) 不触碰。
+    /// MBri 控制器工厂 + P2 视觉源接线: 未配置模拟相机时沿用 ObjectSet 真值投影
+    /// (特权观测); 当该车配置了模拟相机时改为消费确定性 SimulatedCameraRuntime 并如实标注
+    /// vision="simulated-camera"。仅在 mbri 场景调用; 其余路径零触碰。
     /// </summary>
-    private MbriFsmController CreateMbriController() => new(_events, _scenario.Field.TickSeconds)
+    private MbriFsmController CreateMbriController(bool isUs)
     {
-        VisionSource = (observer, tick) =>
-            MbriVisionProjector.Project(observer, _blocks, _field, tick, _scenario.Field.TickSeconds),
-    };
+        var camera = isUs ? _cameraUs : _cameraThem;
+        if (camera is not null)
+        {
+            return new(_events, _scenario.Field.TickSeconds)
+            {
+                VisionDisclosureTag = "simulated-camera",
+                VisionSource = (observer, _) => camera.ToMbriVisionFrame(observer.Fsm.SimT),
+            };
+        }
+        return new(_events, _scenario.Field.TickSeconds)
+        {
+            VisionDisclosureTag = "privileged-truth",
+            VisionSource = (observer, tick) =>
+                MbriVisionProjector.Project(observer, _blocks, _field, tick, _scenario.Field.TickSeconds),
+        };
+    }
 
     /// <summary>
     /// 反僵局铲刃微调初相 (rad): 由 (seed, role) 经既有 <c>hashString32</c> 派生到
@@ -581,7 +617,7 @@ public sealed class MatchEngine : IDisposable
         // P2 视觉源随工厂一并接好。
         if (MbriFor(r) is not null)
         {
-            var fresh = CreateMbriController();
+            var fresh = CreateMbriController(r.IsUs);
             fresh.Arm();
             if (r.IsUs)
             {
@@ -592,9 +628,27 @@ public sealed class MatchEngine : IDisposable
                 _mbriThem = fresh;
             }
         }
+        if (r.IsUs)
+        {
+            _cameraUs?.Reset();
+            _localMotionUs?.Reset(r);
+        }
+        else
+        {
+            _cameraThem?.Reset();
+            _localMotionThem?.Reset(r);
+        }
         // resetAll tail: refresh sensors once so paused/pre-commit views show
         // real data at the new pose (pure recomputation, no rng draws).
         _sensors.SampleSensorsFor(r);
+        if (r.IsUs)
+        {
+            _cameraUs?.Update(SimStepIndex, r.Fsm.SimT, _us, _them, _blocks, _field);
+        }
+        else
+        {
+            _cameraThem?.Update(SimStepIndex, r.Fsm.SimT, _them, _us, _blocks, _field);
+        }
     }
 
     private void OnBothDone(RobotRuntime robot, string reason)
@@ -723,7 +777,10 @@ public sealed class MatchEngine : IDisposable
                 var vehicle = r.Vehicle;
                 r.V = Js.Clamp(action.V, -vehicle.MaxSpeed, vehicle.MaxSpeed);
                 r.W = Js.Clamp(action.W, -vehicle.MaxTurnRate, vehicle.MaxTurnRate);
-                st.Action = $"外部策略 v={Js.ToFixed(r.V, 2)} w={Js.ToFixed(r.W, 2)}";
+                var note = RobotAction.NormalizeNote(action.Note);
+                st.Action = note is null
+                    ? $"外部策略 v={Js.ToFixed(r.V, 2)} w={Js.ToFixed(r.W, 2)}"
+                    : $"外部策略 · {note} (v={Js.ToFixed(r.V, 2)} w={Js.ToFixed(r.W, 2)})";
             }
             else if (st.Armed && st.State != FsmState.Finished)
             {
@@ -754,6 +811,10 @@ public sealed class MatchEngine : IDisposable
         }
 
         _physics.Step(d);
+        _cameraUs?.Update(SimStepIndex, _us.Fsm.SimT, _us, _them, _blocks, _field);
+        _cameraThem?.Update(SimStepIndex, _them.Fsm.SimT, _them, _us, _blocks, _field);
+        _localMotionUs?.Update(SimStepIndex, d, _us);
+        _localMotionThem?.Update(SimStepIndex, d, _them);
         ObjFallCheckAll();
         UpdateScoreClock(d);
         UpdateInactivity(d);
@@ -959,6 +1020,36 @@ public sealed class MatchEngine : IDisposable
     {
         _requestIdCounter++;
         var other = r.IsUs ? _them : _us;
+        var camera = r.IsUs ? _cameraUs?.CurrentFrame(r.Fsm.SimT) : _cameraThem?.CurrentFrame(r.Fsm.SimT);
+        var localMotion = r.IsUs ? _localMotionUs?.BuildView() : _localMotionThem?.BuildView();
+        var isRealistic = string.Equals(r.Vehicle.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal);
+
+        if (isRealistic)
+        {
+            return new Observation
+            {
+                RequestId = _requestIdCounter,
+                Tick = TickIndex,
+                T = r.Fsm.SimT,
+                Role = r.Role,
+                Timer = r.Fsm.Timer,
+                Scores = Scores,
+                ObservationMode = ObservationModes.Realistic,
+                Robot = new RobotView
+                {
+                    Vehicle = r.Vehicle,
+                },
+                Sensors = ToLegacySensors(r.Sens),
+                RawSensors = new Dictionary<string, double>(r.RawSens),
+                SensorLayout = r.Vehicle.Sensors,
+                Perception = BuildPerception(),
+                Opponent = null,
+                Objects = null,
+                Camera = camera,
+                LocalMotion = localMotion,
+            };
+        }
+
         return new Observation
         {
             RequestId = _requestIdCounter,
@@ -993,6 +1084,8 @@ public sealed class MatchEngine : IDisposable
                 State = FsmStateNames.ToWire(other.Fsm.State),
             },
             Objects = BuildObjectSet(),
+            Camera = camera,
+            LocalMotion = localMotion,
         };
     }
 
@@ -1133,6 +1226,8 @@ public sealed class MatchEngine : IDisposable
         Perception = BuildPerception(),
         Objects = BuildObjectSet(),
         PhysicsPoses = _physics.BuildPhysicsPoses(),
+        CameraFrames = BuildSnapshotCameraFrames(),
+        LocalMotions = BuildSnapshotLocalMotions(),
         Events = events,
         Reward = reward,
         ScoreBreakdown = new Dictionary<string, Dictionary<string, double>>
@@ -1182,7 +1277,11 @@ public sealed class MatchEngine : IDisposable
         {
             if (act is { IsFinite: true } action)
             {
-                actions[r.IsUs ? RoleNames.Us : RoleNames.Them] = action.ClampTo(r.Vehicle);
+                var clamped = action.ClampTo(r.Vehicle);
+                var normalizedNote = RobotAction.NormalizeNote(clamped.Note);
+                actions[r.IsUs ? RoleNames.Us : RoleNames.Them] = normalizedNote == clamped.Note
+                    ? clamped
+                    : clamped with { Note = normalizedNote };
             }
         }
         List<string>? commands = null;
@@ -1216,6 +1315,8 @@ public sealed class MatchEngine : IDisposable
         PhysicsBackend = _physics.BackendId == PhysicsSpec.Mujoco ? _physics.BackendId : null,
         PhysicsEngineVersion = _physics.BackendId == PhysicsSpec.Mujoco ? _physics.EngineVersion : null,
         PhysicsModelSha256 = _physics.BackendId == PhysicsSpec.Mujoco ? _physics.ModelSha256 : null,
+        ObservationModes = BuildHeaderObservationModes(),
+        DomainRandomization = DomainRandomization,
         Parameters = _scenario.Parameters is null ? null : new Dictionary<string, double>(_scenario.Parameters),
         Vehicles = new Dictionary<string, VehicleProfile>
         {
@@ -1241,5 +1342,56 @@ public sealed class MatchEngine : IDisposable
             snapshots.Add(Tick());
         }
         return snapshots;
+    }
+
+    private Dictionary<string, CameraFrame>? BuildSnapshotCameraFrames()
+    {
+        if (_cameraUs is null && _cameraThem is null)
+        {
+            return null;
+        }
+        var map = new Dictionary<string, CameraFrame>();
+        if (_cameraUs is not null)
+        {
+            map[RoleNames.Us] = _cameraUs.CurrentFrame(_us.Fsm.SimT);
+        }
+        if (_cameraThem is not null)
+        {
+            map[RoleNames.Them] = _cameraThem.CurrentFrame(_them.Fsm.SimT);
+        }
+        return map;
+    }
+
+    private Dictionary<string, LocalMotionView>? BuildSnapshotLocalMotions()
+    {
+        if (_localMotionUs is null && _localMotionThem is null)
+        {
+            return null;
+        }
+        var map = new Dictionary<string, LocalMotionView>();
+        if (_localMotionUs is not null)
+        {
+            map[RoleNames.Us] = _localMotionUs.BuildView();
+        }
+        if (_localMotionThem is not null)
+        {
+            map[RoleNames.Them] = _localMotionThem.BuildView();
+        }
+        return map;
+    }
+
+    private Dictionary<string, string>? BuildHeaderObservationModes()
+    {
+        var usMode = _us.Vehicle.ObservationMode ?? ObservationModes.Privileged;
+        var themMode = _them.Vehicle.ObservationMode ?? ObservationModes.Privileged;
+        if (usMode == ObservationModes.Privileged && themMode == ObservationModes.Privileged)
+        {
+            return null;
+        }
+        return new Dictionary<string, string>
+        {
+            [RoleNames.Us] = usMode,
+            [RoleNames.Them] = themMode,
+        };
     }
 }

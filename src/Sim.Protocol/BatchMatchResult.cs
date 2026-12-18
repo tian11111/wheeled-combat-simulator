@@ -98,6 +98,19 @@ public sealed record BatchMatchResult
     /// <summary>SHA-256 of the generated MuJoCo model; null on legacy rows.</summary>
     public string? PhysicsModelSha256 { get; init; }
 
+    /// <summary>
+    /// Optional recorded `sim-replay-v1` path emitted when `--record-on` matched
+    /// this completed row; null when recording is disabled or did not trigger
+    /// (omitted on the wire via WhenWritingNull so default output is byte-identical).
+    /// </summary>
+    public string? ReplayPath { get; init; }
+
+    /// <summary>Optional domain-randomization preset applied to this row; null when off.</summary>
+    public string? DrPreset { get; init; }
+
+    /// <summary>Optional concrete DR draws applied to this completed row; null when off or failed.</summary>
+    public DomainRandomizationSummary? DrSummary { get; init; }
+
     /// <summary>Failure details; null on completed rows.</summary>
     public BatchFailure? Failure { get; init; }
 
@@ -185,7 +198,8 @@ public sealed record BatchMatchResult
             }
             if (Ticks is not null || Scores is not null || Penalties is not null || DoneReason is not null
                 || EventCount is not null || EventFingerprint is not null || ResultFingerprint is not null
-                || PhysicsBackend is not null || PhysicsModelSha256 is not null)
+                || PhysicsBackend is not null || PhysicsModelSha256 is not null || ReplayPath is not null
+                || DrSummary is not null)
             {
                 yield return "batch result: failed rows must not carry partial match results (ticks/scores/penalties/doneReason/fingerprints stay null).";
             }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-08-27T00:00:00.000Z",
-  "coreVersion": "sim-core-1.0.0",
+  "updatedAt": "2026-12-17T00:00:00.000Z",
+  "coreVersion": "sim-core-1.0.8",
   "note": "保真度声明: 本模拟器用于规则验证与策略迭代，模拟结果不能直接宣称为真机成绩。未标定子系统不会被包装成真机结论。",
   "subsystems": {
     "rules": {

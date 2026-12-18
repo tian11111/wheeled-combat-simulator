@@ -1825,3 +1825,45 @@ legacy 接触默认翻转——L1+L2+L3 全开（用户拍板"都开"）
 ### Status
 
 [OK] **Completed**
+
+
+## Session 42: Pack 2: MuJoCo v2 anisotropic friction, 3-tier sparring, gauntlet and fast replay
+
+**Date**: 2026-12-17
+**Task**: Pack 2: MuJoCo v2 anisotropic friction, 3-tier sparring, gauntlet and fast replay
+**Branch**: `fix/baseline-p0-and-oracle-metrics`
+
+### Summary
+
+Completed Pack 2 (MuJoCo v2 split-step anisotropic wheel friction & 0-12 blocks, 3 pure-C# sparring styles & 4 asymmetric templates, CLI batch --record-on & Gauntlet runner, desktop one-click deterministic fast replay & save), passed real GPU window acceptance QA and 3 follow-up fixes, archived 10-02 and 12-17-pack2-mujoco-and-sparring.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ac208e3` | (see git log) |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 43: Pack 3: Non-privileged realistic perception, simulated camera, local odometry/IMU, DR and F3 frustum visualization
+
+**Date**: 2026-12-18
+**Task**: Pack 3: Non-privileged realistic perception, simulated camera, local odometry/IMU, DR and F3 frustum visualization
+**Branch**: `fix/baseline-p0-and-oracle-metrics`
+
+### Summary
+
+Completed Pack 3 (per-role realistic observation stripping, VisionStreamFrame-aligned deterministic simulated camera with 2D occlusion & latency, relative wheel_odom/IMU, deterministic Scenario-derived DR with TurnBias & MuJoCo friction replay-hash closure, pure-perception reference controller, Gauntlet --hardware-matrix, Godot F10 perception/DR settings & F3 3D frustum/detection overlay); verified 944/944 Sim.Tests, 0-warning Godot build, 5 headless smokes, Gauntlet selftest and real GPU 720p captures.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9de2a11` | (see git log) |
+
+### Status
+
+[OK] **Completed**

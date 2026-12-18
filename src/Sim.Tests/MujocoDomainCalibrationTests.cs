@@ -32,15 +32,25 @@ public class MujocoDomainCalibrationTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void InPlaceTurn_V2_CalibratedDefault_StaysInMeasuredCeilingBand()
+    public void InPlaceTurn_V2_CalibratedDefault_ReachesRealCarTurnBand()
     {
         if (!OperatingSystem.IsWindows()) return;
         var context = Context(V2OnStage());
-        using var backend = new MujocoPhysicsBackend(context); // 默认补偿 10 + 每模型摩擦 f6
+        using var backend = new MujocoPhysicsBackend(context); // 默认补偿 10 + v2 轮-地各向异性摩擦 (long=6.0, lat=0.60)
         var yawRate = SteadyYawRate(context, backend);
-        output.WriteLine($"v2 稳态偏航 = {yawRate:F3} rad/s (默认 f6 + comp10)");
-        // 实测上限带(2026-10-02 扫描峰 f6 = 1.165 rad/s): 各向同性接触摩擦的滑移转向
-        // 天花板; 下界防驱动/接触回归, 上界防无锚点参数把模型硬改快。
+        output.WriteLine($"v2 稳态偏航 = {yawRate:F3} rad/s (默认 long=6.0 / lat=0.60 + comp10)");
+        Assert.InRange(yawRate, 2.0, 2.8);
+    }
+
+    [Fact]
+    public void InPlaceTurn_V2_IsotropicControl_ReproducesHistoricalCeilingBand()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var context = Context(V2OnStage());
+        using var backend = new MujocoPhysicsBackend(context,
+            wheelContact: new WheelContactOptions { LateralSlide = -1 }); // 显式禁用各向异性对齐 = 10-02 各向同性对照
+        var yawRate = SteadyYawRate(context, backend);
+        output.WriteLine($"v2 各向同性对照偏航 = {yawRate:F3} rad/s (f6 各向同性 + comp10)");
         Assert.InRange(yawRate, 1.0, 1.35);
     }
 

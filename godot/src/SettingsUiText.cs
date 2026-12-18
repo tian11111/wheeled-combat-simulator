@@ -31,14 +31,19 @@ public static class SettingsText
     // 动态文案 (随取值/状态变化的 note) 用下面的方法生成。
 
     /// <summary>控制器页标题。</summary>
-    public const string ControllerTitle = "外部小车控制器";
+    public const string ControllerTitle = "小车控制器";
 
-    /// <summary>我方 (RL 展演) 命令行占位示例。</summary>
+    /// <summary>我方 / 通用外部全赛程命令行占位示例（以仓库根为工作目录）。</summary>
     public const string ControllerCommandPlaceholderUs =
-        "例如：py -3.12 -X utf8 ../tools/rl-bridge/rl_desktop_runner.py --checkpoint <zip>";
+        "例如：python controllers/example_controller.py";
 
-    /// <summary>对手命令行占位示例。</summary>
-    public const string ControllerCommandPlaceholderThem = "例如：python my_controller.py";
+    /// <summary>我方 RL 展演命令行占位示例（以仓库根为工作目录）。</summary>
+    public const string ControllerCommandPlaceholderExhibition =
+        "例如：py -3.12 -X utf8 tools/rl-bridge/rl_desktop_runner.py --checkpoint <zip>";
+
+    /// <summary>对手命令行占位示例（以仓库根为工作目录）。</summary>
+    public const string ControllerCommandPlaceholderThem =
+        "例如：python controllers/example_controller.py";
 
     /// <summary>外观模型路径占位示例 (按角色区分文件名)。</summary>
     public static string ModelPathPlaceholder(string role)
@@ -158,6 +163,10 @@ public static class SettingsValidationMessages
                 return "比赛时长必须是大于 0 的有限数值。";
             case "matchOverrides.seed must be between 0 and 4096.":
                 return "随机种子必须在 0–4096 之间。";
+            case "themController.mode 'external_exhibition' is only supported for usController.":
+                return "SCORE_BLOCK RL 展演（external_exhibition）仅支持我方控制器。";
+            case "domainRandomizationPreset must be 'off', 'mild' or 'heavy'.":
+                return "领域随机化（DR）档位不受支持：只能为 off（关闭）、mild（轻度）或 heavy（严酷）。";
         }
 
         // 批4 起源码里是完整单字面量; 仍按前缀匹配 (后缀参数组合的展示不敏感),
@@ -199,9 +208,11 @@ public static class SettingsValidationMessages
             {
                 return $"缺少控制器设置（{name}）。";
             }
-            if (body == $"{name}.mode must be 'builtin', 'mbri' or 'external'.")
+            if (body == $"{name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'."
+                || body == $"{name}.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'."
+                || body == $"{name}.mode must be 'builtin', 'mbri' or 'external'.")
             {
-                return $"{role}控制器来源不受支持：只能为 builtin / mbri / external。";
+                return $"{role}控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition。";
             }
             if (body == $"{name}.command is required for an external controller.")
             {
@@ -210,6 +221,18 @@ public static class SettingsValidationMessages
             if (body == $"{name}.timeoutMs must be between 1 and 5000.")
             {
                 return $"{role}控制器超时必须在 1–5000 ms 之间。";
+            }
+            if (body == $"{name}.observationMode must be 'privileged' or 'realistic'.")
+            {
+                return $"{role}观测模式不受支持：只能为 privileged（特权真值）或 realistic（非特权）。";
+            }
+            if (body == $"{name}.cameraPreset must be 'off', 'mbri_yolo8', 'fast_cam15' or 'ideal_pinhole'.")
+            {
+                return $"{role}模拟车载相机预设不受支持：只能为 off / mbri_yolo8 / fast_cam15 / ideal_pinhole。";
+            }
+            if (body == $"{name}.localMotionMode must be 'none', 'wheel_odom' or 'wheel_odom_imu'.")
+            {
+                return $"{role}本地里程计/IMU 模式不受支持：只能为 none / wheel_odom / wheel_odom_imu。";
             }
         }
         return null;

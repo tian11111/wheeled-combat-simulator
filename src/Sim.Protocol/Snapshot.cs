@@ -59,6 +59,12 @@ public sealed record Snapshot : IProtocolMessage
     /// <summary>Optional world-space 3D poses from the MuJoCo backend, for rendering only.</summary>
     public PhysicsPoses? PhysicsPoses { get; init; }
 
+    /// <summary>Optional per-role simulated camera frames (for F3 debug rendering & replay); null when disabled.</summary>
+    public Dictionary<string, CameraFrame>? CameraFrames { get; init; }
+
+    /// <summary>Optional per-role relative local-motion estimates (for F3 debug readout); null when disabled.</summary>
+    public Dictionary<string, LocalMotionView>? LocalMotions { get; init; }
+
     /// <summary>Events committed since the previous snapshot (monotonic seq).</summary>
     public List<Event>? Events { get; init; }
 

@@ -31,6 +31,9 @@ public sealed record RobotAction : IProtocolMessage
     /// <summary>Requested angular velocity (rad/s).</summary>
     public double W { get; init; }
 
+    /// <summary>Maximum normalized length of an optional controller debug note.</summary>
+    public const int MaxNoteLength = 120;
+
     /// <summary>
     /// Echo of the observation request id. Accepts both numeric and string ids
     /// on the wire; integral ids are written back as numbers.
@@ -38,8 +41,35 @@ public sealed record RobotAction : IProtocolMessage
     [JsonConverter(typeof(RequestIdConverter))]
     public string? RequestId { get; init; }
 
+    /// <summary>
+    /// Optional controller debug note (e.g. active strategy state or target
+    /// intent). Pure display/diagnostic metadata: never affects dynamics,
+    /// scoring, or event fingerprints; omitted on wire when null so legacy
+    /// replays stay byte-identical.
+    /// </summary>
+    public string? Note { get; init; }
+
     /// <summary>The neutral fallback action used on timeout/protocol failure (v=0, w=0).</summary>
     public static RobotAction Zero { get; } = new();
+
+    /// <summary>
+    /// Normalizes a controller debug note: collapses line breaks, trims outer
+    /// whitespace, caps at <see cref="MaxNoteLength"/> chars, and turns empty
+    /// strings into <c>null</c> so null-omission serialization stays clean.
+    /// </summary>
+    public static string? NormalizeNote(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+        var cleaned = raw.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+        if (cleaned.Length == 0)
+        {
+            return null;
+        }
+        return cleaned.Length > MaxNoteLength ? cleaned[..MaxNoteLength] : cleaned;
+    }
 
     /// <summary>True when both <see cref="V"/> and <see cref="W"/> are finite numbers.</summary>
     [JsonIgnore]

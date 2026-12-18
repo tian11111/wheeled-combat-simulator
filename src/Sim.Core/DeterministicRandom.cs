@@ -88,4 +88,63 @@ public static class DeterministicRandom
             return (uint)mixed / 4294967296.0;
         }
     }
+
+    private const int CameraDomainKey = unchecked((int)0x51f15e1d);
+    private const int LocalMotionDomainKey = unchecked((int)0x6c8e9cf5);
+    private const int DomainRandKey = unchecked((int)0x7a3d91b7);
+
+    /// <summary>
+    /// Isolated deterministic uniform draw in [0, 1) for simulated camera degradation
+    /// (noise, drop, misclassification). Never touches the match Mulberry32 stream.
+    /// </summary>
+    public static double CameraRandom(long seed, bool isUs, long frameSequence, string targetKey, string tag)
+    {
+        unchecked
+        {
+            var roleKey = isUs ? UsRoleKey : ThemRoleKey;
+            var seqKey = Js.Imul((int)(frameSequence + 1), unchecked((int)0x9e3779b9));
+            var mixed = Mix32((int)seed ^ CameraDomainKey ^ roleKey ^ seqKey ^ HashString32(targetKey) ^ Js.Imul(HashString32(tag), 0x27d4eb2d));
+            return (uint)mixed / 4294967296.0;
+        }
+    }
+
+    /// <summary>
+    /// Isolated deterministic uniform draw in [0, 1) for onboard wheel-odometry / IMU noise and bias.
+    /// Never touches the match Mulberry32 stream.
+    /// </summary>
+    public static double LocalMotionRandom(long seed, bool isUs, long simStepIndex, string channelTag)
+    {
+        unchecked
+        {
+            var roleKey = isUs ? UsRoleKey : ThemRoleKey;
+            var stepKey = Js.Imul((int)(simStepIndex + 1), unchecked((int)0x85ebca6b));
+            var mixed = Mix32((int)seed ^ LocalMotionDomainKey ^ roleKey ^ stepKey ^ HashString32(channelTag));
+            return (uint)mixed / 4294967296.0;
+        }
+    }
+
+    /// <summary>
+    /// Isolated deterministic uniform draw in [0, 1) for Scenario -> Scenario domain randomization.
+    /// Keyed by (seed, matchIndex, parameterKey); completely independent of Mulberry32.
+    /// </summary>
+    public static double DomainRandom(long seed, int matchIndex, string key)
+    {
+        unchecked
+        {
+            var idxKey = Js.Imul(matchIndex + 1, unchecked((int)0x9e3779b9));
+            var mixed = Mix32((int)seed ^ DomainRandKey ^ idxKey ^ HashString32(key));
+            return (uint)mixed / 4294967296.0;
+        }
+    }
+
+    /// <summary>
+    /// Deterministic truncated Box-Muller standard normal sample from two uniform draws in [0, 1).
+    /// Clamped to [-3.5, 3.5] to keep simulated sensor perturbations physically bounded.
+    /// </summary>
+    public static double NextGaussian(double u1, double u2)
+    {
+        var safeU1 = Math.Max(1e-12, Math.Min(1.0 - 1e-12, u1));
+        var z = Math.Sqrt(-2.0 * Math.Log(safeU1)) * Math.Cos(2.0 * Math.PI * u2);
+        return Js.Clamp(z, -3.5, 3.5);
+    }
 }

@@ -124,6 +124,9 @@ internal static class MatchRunner
         /// 默认 false = 逐 tick 语义与既有 match/replay-record/batch 完全一致。
         /// </summary>
         public bool StartAtScoreBlock { get; init; }
+
+        /// <summary>Optional DR audit summary attached to MatchEngine for ReplayHeader persistence.</summary>
+        public DomainRandomizationSummary? DomainRandomization { get; init; }
     }
 
     /// <summary>An external controller process could not be started.</summary>
@@ -138,6 +141,7 @@ internal static class MatchRunner
     internal static MatchRunResult Run(Scenario scenario, Options options)
     {
         using var engine = MatchEngineHost.Create(scenario);
+        engine.DomainRandomization = options.DomainRandomization;
         PythonBridge? usBridge = null;
         PythonBridge? themBridge = null;
         try

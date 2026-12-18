@@ -97,9 +97,11 @@ public sealed class ExternalProcessStreamSource : IVisionStreamSource, IDisposab
     /// <param name="commandLine">完整命令行(可执行文件 + 参数); 拆分语义与外部控制器桥一致。</param>
     /// <param name="session">会话标签(sidecar/报告的 session 字段); 缺省 <see cref="DefaultSession"/>。</param>
     /// <param name="maxQueuedLines">已缓冲行上限(测试注入小上限用); 缺省 <see cref="DefaultMaxQueuedLines"/>。</param>
+    /// <param name="workingDirectory">可选子进程工作目录(null = 继承父进程 CWD)。</param>
     public static ExternalProcessStreamSource Start(
         string commandLine, string session = DefaultSession,
-        int maxQueuedLines = DefaultMaxQueuedLines)
+        int maxQueuedLines = DefaultMaxQueuedLines,
+        string? workingDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandLine);
         ArgumentException.ThrowIfNullOrWhiteSpace(session);
@@ -114,6 +116,10 @@ public sealed class ExternalProcessStreamSource : IVisionStreamSource, IDisposab
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            info.WorkingDirectory = workingDirectory;
+        }
         Process process;
         try
         {

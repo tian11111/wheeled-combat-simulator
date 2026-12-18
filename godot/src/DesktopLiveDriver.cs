@@ -47,6 +47,7 @@ public sealed class DesktopLiveDriver : IDisposable
     // legacy L1/L2/L3 接触开关 (批2): driver 自建引擎必须与桌面 MatchSession 同参,
     // 否则外部控制器实况与渲染线程物理不一致。null = 默认全开 = 现行为。
     private readonly ContactResolveOptions? _contactOptions;
+    private readonly string? _repoRoot;
     private readonly bool _exhibitionRequested;
     private readonly BlockingCollection<DriverCommand> _commands = new(128);
     private readonly ConcurrentQueue<Snapshot> _snapshots = new();
@@ -94,12 +95,13 @@ public sealed class DesktopLiveDriver : IDisposable
     /// </param>
     public DesktopLiveDriver(Scenario scenario, ControllerProfile? usProfile, ControllerProfile? themProfile,
         Func<IVisionAdapter?>? visionFactory = null, bool exhibitionUs = false,
-        ContactResolveOptions? contactOptions = null)
+        ContactResolveOptions? contactOptions = null, string? repoRoot = null)
     {
         ArgumentNullException.ThrowIfNull(scenario);
         _scenario = scenario;
         _visionFactory = visionFactory;
         _contactOptions = contactOptions;
+        _repoRoot = repoRoot;
         _usProfile = usProfile ?? new ControllerProfile();
         _themProfile = themProfile ?? new ControllerProfile();
         _exhibitionRequested = exhibitionUs;
@@ -492,7 +494,9 @@ public sealed class DesktopLiveDriver : IDisposable
         }
         try
         {
-            return ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs);
+            var workingDir = DesktopPathResolver.ResolveSubprocessWorkingDirectory(
+                profile.Command, _repoRoot, Environment.CurrentDirectory, out _);
+            return ExternalControllerBridge.Start(profile.Command, profile.TimeoutMs, workingDir);
         }
         catch (Exception error)
         {
@@ -545,7 +549,7 @@ public sealed class DesktopLiveDriver : IDisposable
 
     private static DesktopControllerStatus InitialControllerStatus(ControllerProfile profile)
         => profile.IsExternal
-            ? new(ControllerModes.External, true, false, 0, "启动中")
+            ? new(profile.Mode, true, false, 0, "启动中")
             : new(profile.Mode, false, true, 0, "");
 
     private static DesktopControllerStatus BuildControllerStatus(ControllerProfile profile,
@@ -559,13 +563,13 @@ public sealed class DesktopLiveDriver : IDisposable
         {
             // 我方展演未交接（legacy 拒绝/无 SCORE_BLOCK/进程早退）：子进程已释放，
             // 状态行给出原因，不静默假装展演成功。
-            return new(ControllerModes.External, true, false, 0, handoffReason);
+            return new(profile.Mode, true, false, 0, handoffReason);
         }
         if (bridge is null)
         {
-            return new(ControllerModes.External, true, false, 1, startupFault ?? "启动失败");
+            return new(profile.Mode, true, false, 1, startupFault ?? "启动失败");
         }
-        return new(ControllerModes.External, true, bridge.IsRunning, bridge.Faults, bridge.LastFault);
+        return new(profile.Mode, true, bridge.IsRunning, bridge.Faults, bridge.LastFault);
     }
 
     private bool Post(DriverCommand command)

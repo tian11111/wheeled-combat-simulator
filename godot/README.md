@@ -12,8 +12,8 @@
 - ✅ 桌面可运行：实况、回放、布局编辑三种模式在 1280×720 / 1920×1080 窗口冒烟通过
   （证据截图见 `docs/*.png`：标准场地、旋转/平移场地、glTF 模型导入、坏模型回退、回放）。
 - ✅ 跨端一致性：`--parity-check` 与 `Sim.Cli replay-check` 语义一致；对
-  `replays/godot-parity-seed42.json` 得到最终比分、结束原因、末帧 2400、302 条事件指纹逐位一致；
-  对旋转/平移后的场地回放 `replays/rotated-seed42.json`（13:6 / 278 事件）两端同样逐位一致。
+  `replays/seed-42.json` 得到最终比分 3:9、结束原因、末帧 2400、211 条事件指纹逐位一致（见 `docs/ARCHITECTURE.md` 2026-10-14 基线重录）；
+  对旋转/平移后的场地回放 `replays/rotated-seed42.json` 两端同样逐位一致。
 - ✅ 场地几何单一来源：`ArenaVisualizer`/`MatchCamera`/`SnapshotView` 全部从 `Scenario` 读取
   尺寸与位姿（无第二份官方常量）；台面灰度纹理由内核同一 `FieldGray` 手绘模型生成。
 - ✅ 布局编辑 + glTF 外观导入已交付（见下文“布局编辑模式”“外观模型导入”）。
@@ -45,9 +45,21 @@
   分层页脚；实车复盘面板统一深色玻璃抽屉并升级采样曲线/参考地图，复盘期间临时隐藏原比赛 HUD
   改显顶部复盘模式条（新版展示图见根仓库 `docs/images/desktop-*.png`，历史 `godot/docs/*.png`
   保持原样不覆盖）。
-- ✅ `src/SnapshotView.cs`、`src/MatchSession.cs`、`src/ParityCheck.cs`、`src/LayoutDraft.cs`
-  为无 Godot 依赖的纯 C# 层，经 `Sim.Tests` 编译链接纳入回归（含回放重构、跨端比对、
-  布局草稿/拖拽分组/保存重载测试）。
+- ✅ 桌面策略调试闭环与开箱卫生已交付（2026-12-17）：F10 控制器拆分为四档（内置 FSM / 内置 MBri /
+  外部全赛程 Manual / 我方专属 MuJoCo SCORE_BLOCK RL 展演），双方外部全赛程在 legacy 与 mujoco 场景下对称可用并对称预检；
+  协议加性支持外部策略可选 `note` 字段并在 HUD 与回放中可见；新增 `F3` 3D 传感器/速度矢量调试叠加层与可折叠通道数值表（实况与回放通用）；
+  桌面外部子进程与视觉路径统一锚定到仓库根（兼容旧版 `../` 写法并提示），并附一键启动自检脚本 `scripts/run-desktop.ps1`。
+- ✅ MuJoCo v2 结构修复、内置陪练池与桌面一键推演回放已交付（2026-12-17）：MuJoCo 后端放开 0–12 块能量块布局支持，
+  v2 启用每子步航向不变的轮-地各向异性接触（满 duty 稳态偏航 ~2.56 rad/s，双默认 FSM 稳定推块得分）；
+  F10 控制器来源新增 3 档纯 C# 内置陪练（`陪练·激进推人` / `陪练·极速清块` / `陪练·稳健守台`）；
+  主界面操作台新增「推演回放」按钮，后台线程确定性跑完当前配置直接切入时间轴回放（按契约拒绝 RL 展演与实时视觉源），
+  回放条新增「保存」按钮可将当前时间轴回放原子另存为 `sim-replay-v1` JSON。
+- ✅ 非特权模拟感知与领域随机化已交付（2026-12-18）：F10「小车控制器」页支持分角色配置观测隔离（`特权真值` / `非特权 realistic`）、
+  模拟车载相机预设（`关闭` / `MBri 8fps` / `快机 15fps` / `理想针孔`）与相对里程计/IMU（`关闭` / `轮式里程计` / `里程计+IMU`），
+  手动预检与应用设置自动按对应形态发送探测帧；F10「仿真参数」页新增「领域随机化（DR）」档位（`关闭 / 轻度 / 严酷`），
+  推演回放与保存完整保留 DR 派生场景与审计摘要；`F3` 调试叠加层同步扩展 3D 相机 FOV 视锥、观测检测方向标线与 `CAM`/`ODOM` 读数行（实况与回放通用）。
+- ✅ `src/SnapshotView.cs`、`src/MatchSession.cs`、`src/ParityCheck.cs`、`src/LayoutDraft.cs`、
+  `src/DesktopPathResolver.cs`、`src/DebugOverlayProjection.cs`、`src/DesktopFastReplay.cs` 为无 Godot 依赖的纯 C# 层，经 `Sim.Tests` 编译链接纳入回归。
 
 ## 布局编辑模式（E 键）
 
@@ -123,6 +135,7 @@ godot/
    ├─ RealMatchReviewData.cs  # 纯 C# 实车记录与采样参考点解析/校验/原子保存（可单测）
    ├─ RealMatchReviewPanel.cs # 独立实车复盘右侧抽屉: 位姿投影回放/独立日志/采样曲线/参考点地图
    ├─ DesktopLiveDriver.cs # 外部控制器后台驱动: 有界队列/固定步长/状态回传
+   ├─ DesktopFastReplay.cs # 纯逻辑: 确定性推演进回放的资格门禁、后台运行与原子保存（可单测）
    └─ MatchCamera.cs       # 概览/跟随/俯视 三模式相机 (按场地位姿/尺寸取景)
 ```
 
@@ -138,6 +151,7 @@ godot/
 | C | 切换镜头 (概览→跟随→俯视) | 同左 |
 | L | 打开回放文件对话框 | 同左 |
 | E | 进入/退出布局编辑（仅比赛未开始的实况模式） | 提示先回实况 |
+| F3 | 切换 3D 传感器/速度/模拟相机视锥与检出调试叠加层及通道数值表 | 同左（实况与回放通用） |
 | 空格 / ← / → / Home / End | — | 播放暂停 / 单步 / 到首尾帧 |
 | 时间轴滑块 | — | 跳转到任意 tick |
 
@@ -167,49 +181,45 @@ godot/
 仿真页展示 `Sim.Core` 当前登记的全部 24 个可覆盖键，按“常用/高级”分组，带单位、范围、默认值
 和实验性标记；“自动”表示省略覆盖并沿用内核默认值。设置不会写入场景、回放或 `fidelity.json`。
 
-控制器页可分别为我方/对手选择“内置 FSM”“内置 MBri”或“外部命令”（内置 MBri 仅在显式
-选择时写入本场场景的 `vehicles[].controller`，省略即内置 FSM、行为逐位不变），例如：
+控制器页可分别为我方/对手选择“内置 FSM”、“内置 MBri”、3 档内置陪练（“陪练·激进推人”/“陪练·极速清块”/“陪练·稳健守台”）以及“外部全赛程（Manual）”，我方额外可选“外部 RL 展演（SCORE_BLOCK）”（非默认内置档仅在显式选择时写入本场场景的 `vehicles[].controller`，省略即内置 FSM、行为逐位不变）。通用外部全赛程在 **legacy 与 mujoco 场景下对双方完全对称可用**，例如：
 
 ```text
 python controllers/example_controller.py
 ```
 
 外部命令必须遵循 [`docs/CONTROLLER_PROTOCOL.md`](../docs/CONTROLLER_PROTOCOL.md) 的 JSONL stdio
-协议。桌面端每场为每个外部角色独立启动进程，**子进程工作目录是 `godot/`**（相对路径按此解析）；
-启动失败、超时、坏行或退出会安全回退为零动作，
+协议（支持可选 `note` 调试备注，实时显示在 HUD 遥测卡并保留在回放动作流中）。桌面端每场为每个外部角色独立启动进程，**子进程默认以仓库根为工作目录**（与 CLI 写法完全一致；若沿用旧版 `../` 相对路径会自动按 `godot/` 兼容并提示迁移）；应用设置时对双方外部进程对称预检，启动失败、超时、坏行或退出会安全回退为零动作，
 并在右侧控制器状态与日志显示 fault。外部命令拥有本机进程权限，请只运行可信脚本；设置页不提供
 内嵌代码编辑器或代码沙箱。回放模式不启动外部控制器。
 
-#### 我方外部控制器 = SCORE_BLOCK 展演（RL 策略，非门禁）
+#### 我方外部 RL 展演（`external_exhibition`，SCORE_BLOCK 交接，非门禁）
 
-我方选“外部命令”且场景是 **mujoco 后端**（如 `scenarios/wushu-ring-2026-mujoco.json`）时，
+我方显式选择“外部 RL 展演（SCORE_BLOCK）”且场景是 **mujoco 后端**（如 `scenarios/wushu-ring-2026-mujoco.json`）时，
 driver 按 CLI `match --start-at score_block` 的同一口径交接（`Sim.Hosting.ScoreBlockExhibition`）：
 
 1. 发令后先用**双方内置 FSM 预推进**到我方首次 `SCORE_BLOCK` 并锁定目标块（上限 4800 tick）；
    交接前我方 `Tick(null)`，绝不喂外部动作（否则角色会被切 Manual，预推进永不发生）。
 2. 交接后每个 tick 把我方观测交给外部进程，obs 追加与训练同源的 11 维 `rlObservation`
-   （唯一投影在 C#，Python 侧只消费不重算）；对手全程内置 FSM。
-3. HUD 左列“控制器”显示当前来源（`内置 FSM` / `外部进程 · <脚本名>`），交接完成显示
+   （唯一投影在 C#，Python 侧只消费不重算）；对手保持其自身所选控制器。
+3. HUD 控制台“控制器”显示当前来源（`内置 FSM` / `外部进程 · <脚本名>`），交接完成显示
    `展演交接 tick=… 目标=…`；预推进未进入 `SCORE_BLOCK`、进程早退或进程中途退出都会
    **红色告警**（`展演未交接（回退内置 FSM）` / `外部·已退出 → 停车`），不静默假装展演成功。
 
-推荐命令（`TimeoutMs` 建议 ≥ 5000，先加载 checkpoint 再服务）。**桌面控制器子进程以
-`godot/` 为工作目录**（实测），相对脚本路径要写成 `../tools/...`：
+推荐命令（`TimeoutMs` 建议 ≥ 5000，先加载 checkpoint 再服务；工作目录已统一为**仓库根**）：
 
 ```text
-py -3.12 -X utf8 ../tools/rl-bridge/rl_desktop_runner.py --checkpoint <zip>
+py -3.12 -X utf8 tools/rl-bridge/rl_desktop_runner.py --checkpoint <zip>
 ```
 
-（`--checkpoint` 的相对路径由 runner 自动先按 CWD、再按仓库根解析；脚本自身路径必须能从
-`godot/` 找到，否则子进程启动即失败，应用设置时的预检会当场报错。）
+（若旧配置文件里仍写 `../tools/rl-bridge/...`，桌面路径解析器会自动按 `godot/` 兼容并弹出迁移提示。）
 
 边界与纪律：
 
-- **legacy 场景（`physics.backend` 未写）选择外部进程会被拒绝**：RL 训练线是 mujoco，
+- **仅 `external_exhibition` 档在 legacy 场景被拒绝**（`external` 全赛程档在 legacy 与 mujoco 下均可直跑）：RL 训练线是 mujoco，
   legacy 轨迹不同分布；此时本场回退内置 FSM 并响亮报错，设置本身仍保存（换回 mujoco 场景
   重应用即恢复）。该决策在 `godot/src/ControllerWiring.cs`（纯逻辑，`Sim.Tests` 无头回归）。
-- 应用设置时会自动预检一次（启动→握手→立刻释放，与视觉源 liveProcess 同模式）：
-  启动失败/坏应答 → 拒绝并回退；**应答超时**（首帧模型加载可能慢于 `TimeoutMs`）→ 保留
+- 应用设置时会对双方外部控制器自动预检一次（启动→合法最小帧握手→立刻释放，与视觉源 liveProcess 同模式）：
+  启动失败/坏应答 → 单边拒绝并回退；**应答超时**（首帧模型加载可能慢于 `TimeoutMs`）→ 保留
   外部控制器并告警。
 - 展演是**非门禁证据**：`gate_evidence_eligible=false`，不写回放、不晋升 `fidelity.json`、
   不触碰 v4 盲集；桌面实时驱动按墙钟推进，**不可位对位复现**。视觉源默认 classifyRate
