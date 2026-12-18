@@ -17,14 +17,15 @@ public sealed class MujocoTrainingPhysicsBackendFactory : IPhysicsBackendFactory
     {
         // 每集生成一次 MJCF + 哈希: 缓存未命中时用同一份 xml/资产 编译, 复用构造
         // 直接携带哈希, 不再重复生成。
-        var (xml, assets, hash) = MujocoModel.Generate(context);
+        var generated = MujocoModel.GenerateDetailed(context);
+        var hash = generated.Sha256;
         if (!_models.TryGetValue(hash, out var model))
         {
-            model = MujocoNative.CreateModel(xml, assets);
+            model = MujocoNative.CreateModel(generated.Xml, generated.Assets);
             _models[hash] = model;
             CompileCount++;
         }
-        return new MujocoPhysicsBackend(context, model, hash);
+        return new MujocoPhysicsBackend(context, model, generated);
     }
 
     public void ReleaseAll()

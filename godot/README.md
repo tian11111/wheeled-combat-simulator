@@ -58,6 +58,7 @@
   模拟车载相机预设（`关闭` / `MBri 8fps` / `快机 15fps` / `理想针孔`）与相对里程计/IMU（`关闭` / `轮式里程计` / `里程计+IMU`），
   手动预检与应用设置自动按对应形态发送探测帧；F10「仿真参数」页新增「领域随机化（DR）」档位（`关闭 / 轻度 / 严酷`），
   推演回放与保存完整保留 DR 派生场景与审计摘要；`F3` 调试叠加层同步扩展 3D 相机 FOV 视锥、观测检测方向标线与 `CAM`/`ODOM` 读数行（实况与回放通用）。
+- ✅ **多车型 3D 物理碰撞资产包（`vehicle-pack-v1`）已交付（2026-12-18）**：F10「小车与传感器」页新增分角色（我方/对手）「车型 3D 物理碰撞资产包」选择器（自动枚举 `vehicles/` 内置 `v2-real`/`wedge-low`/`scoop-wide` 并支持自定义包目录）；未手动在 `robot-models.json` 绑 `.glb` 时自动加载包配套 `visualGlb` 或将 `hull_*.stl` + 四圆柱轮按队伍配色拼装渲染（所见即所撞），手动 `.glb` 仍优先覆盖；`F3` 调试叠加层同步绘制双方碰撞凸块锐边线框与四轮轮廓，实况与回放均可用于肉眼核对外观与 MuJoCo 实际碰撞对齐。
 - ✅ `src/SnapshotView.cs`、`src/MatchSession.cs`、`src/ParityCheck.cs`、`src/LayoutDraft.cs`、
   `src/DesktopPathResolver.cs`、`src/DebugOverlayProjection.cs`、`src/DesktopFastReplay.cs` 为无 Godot 依赖的纯 C# 层，经 `Sim.Tests` 编译链接纳入回归。
 
@@ -249,6 +250,7 @@ seed/模式/场景/pid 便于分辨。注意自定义用户参数（`--scenario-
 | --- | --- |
 | `--parity-check <replay.json>` | 跨端一致性校验，按 CLI `replay-check` 语义比对比分/结束原因/末帧/事件指纹；成功退出码 0 |
 | `--scenario-path <scenario.json>` | 用指定场景文件开局（布局编辑器保存的文件即用此参数在两端验证） |
+| `--vehicle-pack-us` / `--vehicle-pack-them <id\|dir>` | 启动时覆盖我方/对手 3D 物理碰撞资产包（内置包 ID 或目录路径） |
 | `--robot-models <prefs.json>` | 机器人外观模型偏好（渲染层, 见上节；缺省读 `res://robot-models.json`） |
 | `--replay-path <replay.json>` | 启动即加载回放（也读导出属性 `ReplayPath`） |
 | `--replay-tick <n>` | 加载回放后跳到第 n tick |

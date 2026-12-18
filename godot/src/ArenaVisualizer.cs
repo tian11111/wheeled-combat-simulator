@@ -12,6 +12,8 @@
 
 using Godot;
 using Sim.Core;
+using Sim.Hosting;
+using Sim.Mujoco;
 using Sim.Protocol;
 
 namespace Sim.GodotShell;
@@ -83,6 +85,17 @@ public partial class ArenaVisualizer : Node3D
 
     private Scenario? _scenario;
 
+    private sealed record RolePackRenderData(
+        string PackKey,
+        ResolvedVehiclePack Pack,
+        IReadOnlyList<(string Role, IReadOnlyList<StlEdge> Edges)> HullWireframes,
+        double AxleHeight);
+
+    private RolePackRenderData? _usPackData;
+    private RolePackRenderData? _themPackData;
+    private Node3D? _usPackVisual;
+    private Node3D? _themPackVisual;
+
     /// <summary>The scenario the arena was last configured from (null before the first Configure).</summary>
     public Scenario? CurrentScenario => _scenario;
 
@@ -131,6 +144,221 @@ public partial class ArenaVisualizer : Node3D
             _themRing = _themRoot.GetNodeOrNull<MeshInstance3D>("Ring");
             _themTeamStrip = _themRoot.GetNodeOrNull<MeshInstance3D>("TeamStrip");
         }
+    }
+
+    /// <summary>
+    /// 按当前场景为 us/them 准备碰撞包自动 3D 渲染节点与 F3 预计算锐边线框；
+    /// 未配置碰撞包的 role 自动清理程序化包网格，回归原有 primitive / glb 展示。
+    /// </summary>
+    public void ConfigureCollisionPacks(Scenario scenario, string? repoRoot = null)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        ConfigureRoleCollisionPack(RoleNames.Us, UsColor, scenario, repoRoot, ref _usPackData, ref _usPackVisual);
+        ConfigureRoleCollisionPack(RoleNames.Them, ThemColor, scenario, repoRoot, ref _themPackData, ref _themPackVisual);
+    }
+
+    public string? PackVisualGlbPath(string role)
+        => (role == RoleNames.Us ? _usPackData : _themPackData)?.Pack.ResolvedVisualGlbPath;
+
+    public bool HasPackVisual(string role)
+        => (role == RoleNames.Us ? _usPackVisual : _themPackVisual) is not null;
+
+    /// <summary>
+    /// 切换“碰撞包自动 3D 模型”可见性: 开启时显示 PackVisual 并让位 primitive 分件(保留登台 Ring);
+    /// 关闭时只隐藏 PackVisual (primitive 分件由 RobotModelLoader 控制)。
+    /// </summary>
+    public void SetPackVisualVisible(string role, bool visible)
+    {
+        var visual = role == RoleNames.Us ? _usPackVisual : _themPackVisual;
+        if (visual is not null)
+        {
+            visual.Visible = visible;
+        }
+        var root = RobotRoot(role);
+        if (root is null || !visible)
+        {
+            return;
+        }
+        foreach (var child in root.GetChildren())
+        {
+            if (child is Node3D part && part.HasMeta("primitivePart"))
+            {
+                part.Visible = false;
+            }
+        }
+    }
+
+    private void ConfigureRoleCollisionPack(string role, Color teamColor, Scenario scenario, string? repoRoot,
+        ref RolePackRenderData? cachedData, ref Node3D? cachedVisual)
+    {
+        var root = RobotRoot(role);
+        var packRef = scenario.Vehicles is not null
+            && scenario.Vehicles.TryGetValue(role, out var vehicle)
+            && vehicle is not null
+            && !string.IsNullOrWhiteSpace(vehicle.CollisionPack)
+            ? vehicle.CollisionPack.Trim()
+            : null;
+
+        if (packRef is null || root is null)
+        {
+            ClearRolePackVisual(ref cachedData, ref cachedVisual);
+            return;
+        }
+
+        ResolvedVehiclePack? pack;
+        try
+        {
+            pack = VehiclePackHost.TryLoadPack(packRef, repoRoot);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+        {
+            GD.PrintErr($"[models] 碰撞包加载失败 ({role}={packRef}): {ex.Message}");
+            ClearRolePackVisual(ref cachedData, ref cachedVisual);
+            return;
+        }
+        if (pack is null)
+        {
+            ClearRolePackVisual(ref cachedData, ref cachedVisual);
+            return;
+        }
+
+        ClearRolePackVisual(ref cachedData, ref cachedVisual);
+        var wireframes = new List<(string Role, IReadOnlyList<StlEdge> Edges)>(pack.Hulls.Count);
+        foreach (var hull in pack.Hulls)
+        {
+            wireframes.Add((hull.Spec.Role ?? "chassis",
+                BinaryStlReader.ExtractWireframeEdges(hull.Parsed, creaseAngleDeg: 18.0, maxEdges: 360)));
+        }
+        cachedData = new RolePackRenderData(
+            $"{pack.DirectoryPath}|{pack.Manifest.Id}",
+            pack,
+            wireframes,
+            pack.Manifest.ComputeAxleHeight());
+        cachedVisual = BuildPackVisualRoot(pack, teamColor, cachedData.AxleHeight);
+        root.AddChild(cachedVisual);
+    }
+
+    private static void ClearRolePackVisual(ref RolePackRenderData? data, ref Node3D? visual)
+    {
+        data = null;
+        if (visual is not null)
+        {
+            visual.GetParent()?.RemoveChild(visual);
+            visual.Free();
+            visual = null;
+        }
+    }
+
+    private Node3D BuildPackVisualRoot(ResolvedVehiclePack pack, Color teamColor, double axleHeight)
+    {
+        var axleH = (float)axleHeight;
+        var root = new Node3D { Name = "PackVisual", Visible = false };
+        var chassisMat = MakePaintedMetal(teamColor, 0.20f, 0.46f);
+        chassisMat.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
+        var shovelMat = MakePaintedMetal(teamColor.Lightened(0.24f), 0.56f, 0.28f);
+        shovelMat.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
+        var tireMat = MakeMatte(new Color(0.07f, 0.075f, 0.09f));
+        var hubMat = MakePaintedMetal(teamColor.Darkened(0.45f), 0.35f, 0.42f);
+
+        foreach (var hull in pack.Hulls)
+        {
+            var isShovel = string.Equals(hull.Spec.Role, "shovel", StringComparison.OrdinalIgnoreCase);
+            var mesh = BuildHullArrayMesh(hull.Parsed, axleH);
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"Hull_{hull.Spec.Name}",
+                Mesh = mesh,
+                MaterialOverride = isShovel ? shovelMat : chassisMat,
+            });
+        }
+
+        foreach (var w in pack.Manifest.Wheels)
+        {
+            var pos = new Vector3((float)(-w.Y), (float)(w.Z + axleH), (float)w.X);
+            var rot = new Vector3(0, 0, Mathf.Pi / 2);
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"Wheel_{w.Name}",
+                Mesh = new CylinderMesh
+                {
+                    TopRadius = (float)w.Radius,
+                    BottomRadius = (float)w.Radius,
+                    Height = (float)(2 * w.HalfWidth),
+                    RadialSegments = 24,
+                },
+                Position = pos,
+                Rotation = rot,
+                MaterialOverride = tireMat,
+            });
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"Hub_{w.Name}",
+                Mesh = new CylinderMesh
+                {
+                    TopRadius = (float)(w.Radius * 0.52),
+                    BottomRadius = (float)(w.Radius * 0.52),
+                    Height = (float)(2 * w.HalfWidth + 0.002),
+                    RadialSegments = 16,
+                },
+                Position = pos,
+                Rotation = rot,
+                MaterialOverride = hubMat,
+            });
+        }
+        return root;
+    }
+
+    private static Vector3 MapBodyPoint(float bx, float by, float bz, float axleH)
+        => new(-by, bz + axleH, bx);
+
+    private static ArrayMesh BuildHullArrayMesh(ParsedStl stl, float axleH)
+    {
+        double cx = 0, cy = 0, cz = 0;
+        var triCount = stl.Triangles.Length;
+        foreach (var t in stl.Triangles)
+        {
+            cx += t.Ax + t.Bx + t.Cx;
+            cy += t.Ay + t.By + t.Cy;
+            cz += t.Az + t.Bz + t.Cz;
+        }
+        var invVerts = 1.0 / (triCount * 3);
+        var hullCenter = new Vector3((float)(cx * invVerts), (float)(cy * invVerts), (float)(cz * invVerts));
+
+        var tool = new SurfaceTool();
+        tool.Begin(Mesh.PrimitiveType.Triangles);
+        foreach (var t in stl.Triangles)
+        {
+            var simA = new Vector3(t.Ax, t.Ay, t.Az);
+            var simB = new Vector3(t.Bx, t.By, t.Bz);
+            var simC = new Vector3(t.Cx, t.Cy, t.Cz);
+            var simN = (simB - simA).Cross(simC - simA);
+            if (simN.LengthSquared() < 1e-16f)
+            {
+                continue;
+            }
+            var triCenter = (simA + simB + simC) / 3f;
+            if ((triCenter - hullCenter).Dot(simN) < 0f)
+            {
+                simN = -simN;
+            }
+            simN = simN.Normalized();
+
+            var pA = MapBodyPoint(simA.X, simA.Y, simA.Z, axleH);
+            var pB = MapBodyPoint(simB.X, simB.Y, simB.Z, axleH);
+            var pC = MapBodyPoint(simC.X, simC.Y, simC.Z, axleH);
+            var n = new Vector3(-simN.Y, simN.Z, simN.X).Normalized();
+            if ((pB - pA).Cross(pC - pA).Dot(n) > 0f)
+            {
+                (pB, pC) = (pC, pB);
+            }
+            tool.SetNormal(n);
+            tool.AddVertex(pA);
+            tool.SetNormal(n);
+            tool.AddVertex(pB);
+            tool.SetNormal(n);
+            tool.AddVertex(pC);
+        }
+        return tool.Commit() ?? throw new InvalidOperationException("Failed to build collision hull ArrayMesh.");
     }
 
     /// <summary>Render/pick footprint radius for a role: the VehicleProfile
@@ -567,7 +795,7 @@ public partial class ArenaVisualizer : Node3D
     /// 渲染 F3 传感器/运动调试叠加层（纯表现层，只消费只读快照投影，实况与回放通用）。
     /// 传入 null 时隐藏全部调试网格，关闭状态下零每帧开销。
     /// </summary>
-    public void ShowDebugOverlay(DebugOverlayFrame? overlay)
+    public void ShowDebugOverlay(DebugOverlayFrame? overlay, Snapshot? snapshot = null)
     {
         EnsureDebugOverlayNodes();
         if (_debugLinesNode is null || _debugMarkersNode is null
@@ -588,11 +816,18 @@ public partial class ArenaVisualizer : Node3D
 
         var hasLines = false;
         var hasMarkers = false;
-        var lineVertices = new List<(Vector3 Pos, Color Color)>(128);
+        var lineVertices = new List<(Vector3 Pos, Color Color)>(256);
         var markerVertices = new List<(Vector3 Pos, Color Color)>(192);
 
         EmitRobotDebugOverlay(overlay.Us, UsColor, lineVertices, markerVertices);
         EmitRobotDebugOverlay(overlay.Them, ThemColor, lineVertices, markerVertices);
+        if (snapshot is not null)
+        {
+            EmitCollisionPackWireframes(_usPackData, snapshot, RoleNames.Us,
+                new Color(0.15f, 0.85f, 1.00f, 0.90f), lineVertices);
+            EmitCollisionPackWireframes(_themPackData, snapshot, RoleNames.Them,
+                new Color(1.00f, 0.58f, 0.18f, 0.90f), lineVertices);
+        }
 
         if (lineVertices.Count >= 2)
         {
@@ -996,6 +1231,100 @@ public partial class ArenaVisualizer : Node3D
                 {
                     AddCrossTick(lines, detEnd, 0.042f, detColor);
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// F3 碰撞体线框核验层: 按当前 3D PhysicsPose(含倾仰)或 Legacy 2D 位姿变换碰撞包凸块锐边与四轮轮廓,
+    /// 便于直接目视对比 .glb 外观与 MuJoCo 实际碰撞体是否一致。
+    /// </summary>
+    private static void EmitCollisionPackWireframes(
+        RolePackRenderData? packData,
+        Snapshot snapshot,
+        string role,
+        Color chassisColor,
+        List<(Vector3 Pos, Color Color)> lines)
+    {
+        if (packData is null)
+        {
+            return;
+        }
+        PhysicsPose3? pose3 = null;
+        snapshot.PhysicsPoses?.Robots.TryGetValue(role, out pose3);
+        snapshot.Robots.TryGetValue(role, out var robot2d);
+        if (pose3 is null && robot2d is null)
+        {
+            return;
+        }
+
+        Vector3 ToWorld(double bx, double by, double bz)
+        {
+            if (pose3 is not null)
+            {
+                // 四元数旋转 (qw, qx, qy, qz): v' = v + 2 * qv × (qv × v + qw * v)
+                var qx = pose3.Qx;
+                var qy = pose3.Qy;
+                var qz = pose3.Qz;
+                var qw = pose3.Qw;
+                var len = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+                if (len > 1e-9)
+                {
+                    qx /= len; qy /= len; qz /= len; qw /= len;
+                }
+                else
+                {
+                    qx = 0; qy = 0; qz = 0; qw = 1;
+                }
+                var tx = 2.0 * (qy * bz - qz * by);
+                var ty = 2.0 * (qz * bx - qx * bz);
+                var tz = 2.0 * (qx * by - qy * bx);
+                var wx = pose3.X + bx + qw * tx + (qy * tz - qz * ty);
+                var wy = pose3.Y + by + qw * ty + (qz * tx - qx * tz);
+                var wz = pose3.Z + bz + qw * tz + (qx * ty - qy * tx);
+                return new Vector3((float)wx, (float)wz, (float)wy);
+            }
+            var c = Math.Cos(robot2d!.Th);
+            var s = Math.Sin(robot2d.Th);
+            var w2x = robot2d.X + c * bx - s * by;
+            var w2y = robot2d.Y + s * bx + c * by;
+            var w2z = robot2d.ZG + packData.AxleHeight + bz;
+            return new Vector3((float)w2x, (float)w2z, (float)w2y);
+        }
+
+        var shovelColor = new Color(0.72f, 0.98f, 0.24f, 0.95f);
+        foreach (var (hullRole, edges) in packData.HullWireframes)
+        {
+            var color = string.Equals(hullRole, "shovel", StringComparison.OrdinalIgnoreCase)
+                ? shovelColor
+                : chassisColor;
+            foreach (var edge in edges)
+            {
+                AddSegment(lines, ToWorld(edge.Ax, edge.Ay, edge.Az), ToWorld(edge.Bx, edge.By, edge.Bz), color);
+            }
+        }
+
+        var wheelColor = new Color(0.90f, 0.94f, 1.00f, 0.88f);
+        const int segments = 16;
+        foreach (var w in packData.Pack.Manifest.Wheels)
+        {
+            foreach (var sign in new[] { -1.0, 1.0 })
+            {
+                var ly = w.Y + sign * w.HalfWidth;
+                var prev = ToWorld(w.X + w.Radius, ly, w.Z);
+                for (var i = 1; i <= segments; i++)
+                {
+                    var ang = i * (2.0 * Math.PI / segments);
+                    var next = ToWorld(w.X + w.Radius * Math.Cos(ang), ly, w.Z + w.Radius * Math.Sin(ang));
+                    AddSegment(lines, prev, next, wheelColor);
+                    prev = next;
+                }
+            }
+            foreach (var ang in new[] { 0.0, Math.PI / 2, Math.PI, 3 * Math.PI / 2 })
+            {
+                var lx = w.X + w.Radius * Math.Cos(ang);
+                var lz = w.Z + w.Radius * Math.Sin(ang);
+                AddSegment(lines, ToWorld(lx, w.Y - w.HalfWidth, lz), ToWorld(lx, w.Y + w.HalfWidth, lz), wheelColor);
             }
         }
     }

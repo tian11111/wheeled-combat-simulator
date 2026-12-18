@@ -13,6 +13,8 @@
 | `--controller-them <cmd>` | 内置 FSM | 对手外部策略进程命令 |
 | `--builtin-us <id>` | 跟随场景 | 覆盖我方场景内置策略（`builtin\|mbri\|aggressor\|rusher\|guardian`），与 `--controller-us` 互斥 |
 | `--builtin-them <id>` | 跟随场景 | 覆盖对手场景内置策略（`builtin\|mbri\|aggressor\|rusher\|guardian`），与 `--controller-them` 互斥 |
+| `--vehicle-pack-us <id\|dir>` | 跟随场景 | 分角色指定我方 3D 物理碰撞资产包（内置 `vehicles/<id>` 如 `v2-real`/`wedge-low`/`scoop-wide` 或包目录路径） |
+| `--vehicle-pack-them <id\|dir>` | 跟随场景 | 分角色指定对手 3D 物理碰撞资产包 |
 | `--obs-mode-us` / `--obs-mode-them` | `privileged` | 分角色观测隔离：`privileged`（默认全真值）或 `realistic`（严格剥离 `opponent`/`objects` 与自车绝对坐标） |
 | `--camera-us` / `--camera-them` | `off` | 分角色确定性模拟车载相机：`off\|mbri_yolo8\|fast_cam15\|ideal_pinhole`（含 2D 遮挡、帧率延迟与噪声） |
 | `--odom-us` / `--odom-them` | `none` | 分角色相对本地运动传感：`none\|wheel_odom\|wheel_odom_imu`（相对出发/重启原点，不泄全局坐标） |
@@ -40,6 +42,9 @@
 `unsupported backend`（batch 零 JSONL、exit 2）。新模式回放头部携带
 `mujoco/<原生版本>/<模型内容哈希>` 身份，`replay-check` 在版本/模型不匹配时
 明确拒绝；`batch` 结果行加性携带 `physicsBackend`/`physicsModelSha256`。
+通过 `--vehicle-pack-us` / `--vehicle-pack-them` 或场景 `vehicles[].collisionPack` 挂载自定义碰撞包时：
+- **MuJoCo 后端**：按角色加载各自多凸块 STL、四轮圆柱、配重与可选电机覆写，并将全部 STL 字节纳入 `physicsModelSha256`；缺失或被篡改在加载/`replay-check` 时明确拒绝（绝不静默回退默认车）。
+- **Legacy 2D 后端**：自动投影包内 `footprint2d` 覆盖二维尺寸/轮距并向 `stderr` 打印显式提示。
 内置 FSM 从官方出生位姿可在 MuJoCo v1/v2 模式完成倒车登台、进入 SEARCH 并推出增益块得分
 （v2 自 2026-12-17 包 2 起启用每子步轮-地各向异性接触帧对齐，满 duty 转向率 ~2.56 rad/s 且四航向不变，
 同时支持 `0..12` 块可配置能量块布局；台沿仍保留 20° 工程倒角，`fidelity.json` 保持未晋升）。

@@ -111,6 +111,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--obs-mode-us", choices=VALID_OBS_MODES, help="受测方观测隔离模式（换边时自动镜像到 them 侧）")
     p.add_argument("--camera-us", choices=VALID_CAMERAS, help="受测方模拟车载相机预设（换边时自动镜像到 them 侧）")
     p.add_argument("--odom-us", choices=VALID_ODOMS, help="受测方相对里程计/IMU 预设（换边时自动镜像到 them 侧）")
+    p.add_argument("--vehicle-pack-us", help="我方车型碰撞包（内置 ID 或目录路径；--swap-sides 时自动镜像到 them 侧）")
+    p.add_argument("--vehicle-pack-them", help="对手车型碰撞包（内置 ID 或目录路径；--swap-sides 时自动镜像到 us 侧）")
     dr_group = p.add_mutually_exclusive_group()
     dr_group.add_argument("--dr", choices=VALID_DR_PRESETS, help="确定性领域随机化档位（off|mild|heavy）")
     dr_group.add_argument("--dr-config", help="自定义领域随机化区间 JSON 路径")
@@ -231,6 +233,8 @@ def run_batch_slice(
     odom: str | None,
     dr: str | None,
     dr_config: str | None,
+    vehicle_pack_us: str | None = None,
+    vehicle_pack_them: str | None = None,
 ) -> tuple[int, list[dict[str, Any]], str]:
     cmd = [*base_cmd, "batch", "--seeds", ",".join(str(s) for s in seeds), "--timeout-ms", str(timeout_ms)]
     if scenario:
@@ -256,19 +260,27 @@ def run_batch_slice(
             cmd.extend(["--camera-us", camera])
         if odom:
             cmd.extend(["--odom-us", odom])
+        if vehicle_pack_us:
+            cmd.extend(["--vehicle-pack-us", vehicle_pack_us])
+        if vehicle_pack_them:
+            cmd.extend(["--vehicle-pack-them", vehicle_pack_them])
     else:
         cmd.extend(["--builtin-us", opponent])
         if us_cmd:
             cmd.extend(["--controller-them", us_cmd])
         else:
             cmd.extend(["--builtin-them", us_builtin or "builtin"])
-        # 换边对称镜像：受测策略在 them 侧时，其观测/相机/里程计也同步作用在 them 侧
+        # 换边对称镜像：受测策略在 them 侧时，其观测/相机/里程计与车型包同步镜像
         if obs_mode:
             cmd.extend(["--obs-mode-them", obs_mode])
         if camera:
             cmd.extend(["--camera-them", camera])
         if odom:
             cmd.extend(["--odom-them", odom])
+        if vehicle_pack_us:
+            cmd.extend(["--vehicle-pack-them", vehicle_pack_us])
+        if vehicle_pack_them:
+            cmd.extend(["--vehicle-pack-us", vehicle_pack_them])
 
     # 换边时 Sim.Cli 的 loss/drop 是以场景 us 侧（此时为对手）为基准，因此先按 all 录盘再按我方视角裁剪。
     if triggers and replay_dir is not None:
@@ -417,6 +429,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- 被测策略：`{meta['subject']}`",
         f"- 场景：`{meta['scenario']}`",
         f"- 感知配置：{perception_desc}",
+        f"- 车型碰撞包：us=`{meta.get('vehiclePackUs') or '(scenario)'}` · them=`{meta.get('vehiclePackThem') or '(scenario)'}`",
         f"- 领域随机化（DR）：`{dr_desc}`",
         f"- 种子：`{', '.join(str(s) for s in meta['seeds'])}`（换边：`{'是' if meta['swapSides'] else '否'}`）",
         f"- 自动录回放：`{', '.join(meta['recordOn']) if meta['recordOn'] else '关闭'}`",
@@ -543,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
                     odom=profile.odom,
                     dr=args.dr,
                     dr_config=args.dr_config,
+                    vehicle_pack_us=args.vehicle_pack_us,
+                    vehicle_pack_them=args.vehicle_pack_them,
                 )
                 if rc == 2:
                     print(
@@ -591,6 +606,8 @@ def main(argv: list[str] | None = None) -> int:
             "obsMode": args.obs_mode_us,
             "camera": args.camera_us,
             "odom": args.odom_us,
+            "vehiclePackUs": args.vehicle_pack_us,
+            "vehiclePackThem": args.vehicle_pack_them,
             "dr": args.dr,
             "drConfig": args.dr_config,
         },

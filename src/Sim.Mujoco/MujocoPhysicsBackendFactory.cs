@@ -40,7 +40,8 @@ public sealed class MujocoPhysicsBackendFactory : IPhysicsBackendFactory
             return default;
         }
 
-        var isV2 = MujocoModel.IsV2(context);
+        // 碰撞包角色走 v2 口径的轮-地接触(各向异性侧向摩擦), 故 DR 的侧向缩放对其同样生效。
+        var isV2 = MujocoModel.IsV2(context) || MujocoModel.HasAnyCollisionPack(context);
         var slideScale = physics.WheelSlideFrictionScale;
         var latScale = isV2 ? physics.WheelLateralFrictionScale : null;
 

@@ -87,3 +87,49 @@ py -3.12 tools/mesh/extract_vehicle_mesh.py --check --out src/Sim.Mujoco/assets 
 
 换 glb 或改分组会改变入库字节 → `ModelSha256` 变化 → 既有 v2 replay/checkpoint 身份失效, 属预期;
 v1(`wushu-mjcf-v1`)生成路径不使用资产, 身份不受影响。
+
+---
+
+## 多车型 3D 物理碰撞资产包 (`vehicle-pack-v1`)
+
+如需为新结构小车（不同斜铲倾角、大弧面凹铲如 2027 第三版 `铲2型`、不同轮径/轴距/重心）生成独立物理碰撞包，
+使用离线构建工具 `tools/mesh/build_vehicle_pack.py` 输出自包含目录 `vehicles/<pack-id>/`。
+
+### 仓库内置 3 套对照车包
+
+| Pack ID | 说明 | 凸块数 | 默认质量 |
+| --- | --- | --- | --- |
+| `v2-real` | 与 MuJoCo v2 几何等价（底盘凸体 + 后铲 + 实测四轮） | 2 | 3.5 kg |
+| `wedge-low` | 工程对照车：贴地低摩擦斜楔前铲 + 紧凑低重心底盘 + 侧裙板 | 4 | 3.5 kg |
+| `scoop-wide` | 工程对照车：多片凹弧铲槽 + 加宽双侧护板（结构参考 2027 铲2型） | 6 | 4.2 kg |
+
+可随时用 `--preset-generate --check` 校验内置包与生成脚本的一致性：
+
+```bash
+python -X utf8 tools/mesh/build_vehicle_pack.py --preset-generate --check --out-root vehicles
+python -X utf8 tools/mesh/selftest_vehicle_pack.py
+```
+
+### 从新车型装配体构建（支持 CoACD 凹体凸分解）
+
+1. **导出完整带装配坐标的模型**（`.glb`/`.gltf`/`.obj` 或 SolidWorks `.SLDASM`）：
+   - SolidWorks `.SLDASM` 需连同全套零件文件放在同一装配环境，在装有 SolidWorks + `pywin32` 的 Windows 上运行：
+     ```bash
+     python -X utf8 tools/mesh/export_sldasm_assembly.py "D:/project/robocup/2027/机械/第三版/第三版/第3版.SLDASM" --out-dir tmp/2027-v3-export
+     ```
+   - 注意：无网格空壳 `.glb`（如 10.8 KB 空节点装配文件）或缺装配变换的单件 3D 打印 STL 无法直接装配；`export_sldasm_assembly.py` 会输出含 `matrix4x4` 的 `assembly-manifest.json`。
+2. **（推荐）安装 CoACD**：MuJoCo 会隐式将单个 mesh 取凸包，大弧面凹铲（如 `铲2型`）需离线凸分解为多片凸体才会保留凹腔；
+   ```bash
+   pip install coacd scipy
+   ```
+   若未安装 `coacd`，构建工具会自动回退为分件单凸包并打印警告（`--no-coacd` 可显式关闭）。
+3. **生成自包含碰撞包**：
+   ```bash
+   python -X utf8 tools/mesh/build_vehicle_pack.py --assembly-manifest tmp/2027-v3-export/assembly-manifest.json \
+     --pack-id 2027-v3 --name "2027 第三版" --out vehicles/2027-v3
+   # 或直接从整车 .glb/.obj（mm 单位 + SolidWorks 坐标系示例）：
+   python -X utf8 tools/mesh/build_vehicle_pack.py --glb path/to/robot.glb --unit m --axis-map sw --pack-id my-bot
+   ```
+
+构建工具会自动剔除车体电子/紧固件，分离并测量四轮为解析圆柱（永不做凸分解），执行离地间隙体检（`<1 mm` 警告、`<-5 mm` 拒绝），生成 `vehicle-pack.json` 与 `hull_*.stl`。
+碰撞包不会自动晋升 `fidelity.json`。

@@ -130,6 +130,12 @@ public sealed record VehicleSettings
 
     /// <summary>每通道挂点/朝向偏移 (车体系, 实车标定"挪探头"语义)。</summary>
     public Dictionary<string, SensorOffset> SensorOffsets { get; init; } = new();
+
+    /// <summary>我方 3D 物理碰撞资产包 ID 或目录路径 (null/空 = 跟随场景默认, 行为逐位不变)。</summary>
+    public string? UsCollisionPack { get; init; }
+
+    /// <summary>对手 3D 物理碰撞资产包 ID 或目录路径 (null/空 = 跟随场景默认, 行为逐位不变)。</summary>
+    public string? ThemCollisionPack { get; init; }
 }
 
 /// <summary>单通道传感器偏移 (m / rad): 车体系 dx=前向, dy=横向, dz=高度, dyaw=朝向。</summary>
@@ -384,6 +390,20 @@ public sealed record DesktopSettings
                     yield return "settings: vehicle.sensorOffsets must be finite with |dx|,|dy| <= 0.5 m, |dz| <= 0.2 m, |yaw| <= π.";
                     break;
                 }
+            }
+            if (Vehicle.UsCollisionPack is not null
+                && (string.IsNullOrWhiteSpace(Vehicle.UsCollisionPack)
+                    || Vehicle.UsCollisionPack.Length > 512
+                    || Vehicle.UsCollisionPack.IndexOfAny(['\r', '\n', '\0']) >= 0))
+            {
+                yield return "settings: vehicle.usCollisionPack must be a valid pack id or directory path.";
+            }
+            if (Vehicle.ThemCollisionPack is not null
+                && (string.IsNullOrWhiteSpace(Vehicle.ThemCollisionPack)
+                    || Vehicle.ThemCollisionPack.Length > 512
+                    || Vehicle.ThemCollisionPack.IndexOfAny(['\r', '\n', '\0']) >= 0))
+            {
+                yield return "settings: vehicle.themCollisionPack must be a valid pack id or directory path.";
             }
         }
 
@@ -709,6 +729,36 @@ public sealed record DesktopSettings
                     Sensors = ResolveSensorProfile(profile),
                 };
             }
+        }
+        return scenario with { Vehicles = vehicles };
+    }
+
+    /// <summary>
+    /// 分角色写入车型 3D 碰撞包 (usCollisionPack / themCollisionPack): 全部为 null/空时
+    /// 原样返回同一场景 —— 既有回放/比赛逐位不变。适用 legacy(2D 包络) 与 mujoco(全 3D)。
+    /// </summary>
+    public Scenario ApplyCollisionPackOverrides(Scenario scenario)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        var usPack = string.IsNullOrWhiteSpace(Vehicle?.UsCollisionPack) ? null : Vehicle!.UsCollisionPack!.Trim();
+        var themPack = string.IsNullOrWhiteSpace(Vehicle?.ThemCollisionPack) ? null : Vehicle!.ThemCollisionPack!.Trim();
+        if (usPack is null && themPack is null)
+        {
+            return scenario;
+        }
+        var vehicles = scenario.Vehicles is null
+            ? new Dictionary<string, VehicleProfile>(StringComparer.Ordinal)
+            : new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
+        foreach (var (role, pack) in new[] { (RoleNames.Us, usPack), (RoleNames.Them, themPack) })
+        {
+            if (pack is null)
+            {
+                continue;
+            }
+            var profile = vehicles.TryGetValue(role, out var existing) && existing is not null
+                ? existing
+                : VehicleProfile.Default;
+            vehicles[role] = profile with { CollisionPack = pack };
         }
         return scenario with { Vehicles = vehicles };
     }

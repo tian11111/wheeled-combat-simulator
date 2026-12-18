@@ -100,6 +100,10 @@ public static class SettingsText
 
     /// <summary>视觉页: 当前来源不使用的输入, 标题后缀灰字说明 (R4.6)。</summary>
     public const string NotUsedByCurrentSource = "（当前来源不使用）";
+
+    /// <summary>车型碰撞包自定义目录占位示例。</summary>
+    public static string CollisionPackPlaceholder(string role)
+        => $"例如：vehicles/2027-v3 或 C:/packs/{role}（含 vehicle-pack.json + hull_*.stl）";
 }
 
 /// <summary>
@@ -149,6 +153,10 @@ public static class SettingsValidationMessages
                 return "驱动轮半径必须在 0.005–0.1 m 之间。";
             case "vehicle.sensorOffsets must be finite with |dx|,|dy| <= 0.5 m, |dz| <= 0.2 m, |yaw| <= π.":
                 return "传感器偏移必须是有限数值：|dx|、|dy| ≤ 0.5 m，|dz| ≤ 0.2 m，|yaw| ≤ π。";
+            case "vehicle.usCollisionPack must be a valid pack id or directory path.":
+                return "我方车型碰撞包必须是有效的内置包 ID 或目录路径。";
+            case "vehicle.themCollisionPack must be a valid pack id or directory path.":
+                return "对手车型碰撞包必须是有效的内置包 ID 或目录路径。";
             case "vision must be present.":
                 return "缺少视觉设置（vision）。";
             case "vision.evidencePath is required for the visionReplay source.":

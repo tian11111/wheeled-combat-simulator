@@ -3,6 +3,7 @@
 
 using Godot;
 using Sim.Core;
+using Sim.Hosting;
 using Sim.Protocol;
 
 namespace Sim.GodotShell;
@@ -74,6 +75,9 @@ public partial class SettingsPanel : Control
     private Label? _sensorBaseNote;
     private readonly Dictionary<string, LineEdit> _modelPathInputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SpinBox[]> _modelTransformInputs = new(StringComparer.Ordinal);
+    private const string CustomPackOptionId = "__custom__";
+    private readonly Dictionary<string, OptionButton> _packSelectors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LineEdit> _packCustomInputs = new(StringComparer.Ordinal);
     private OptionButton? _usMode;
     private LineEdit? _usCommand;
     private SpinBox? _usTimeout;
@@ -260,6 +264,7 @@ public partial class SettingsPanel : Control
         // 重新打开 = 上一次的未决确认作废 (视为取消), 免得残留标记把下次开关误判成已确认。
         CloseBlockLayoutConfirm(cancelEdits: true);
         UpdateBlockCustomTooltip();
+        RefreshCollisionPackOptions();
         LoadControls(settings);
         _pendingSimulationChanges = pendingSimulationChanges;
         UpdateContextFooterNote();
@@ -1283,6 +1288,9 @@ public partial class SettingsPanel : Control
         // 打开面板/恢复默认: 从设置回填, 不带任何未应用的旧编辑 (preserveEdits: false)。
         RebuildSensorChannelRows(preserveEdits: false);
 
+        LoadCollisionPackControl(RoleNames.Us, settings.Vehicle?.UsCollisionPack);
+        LoadCollisionPackControl(RoleNames.Them, settings.Vehicle?.ThemCollisionPack);
+
         foreach (var role in new[] { RoleNames.Us, RoleNames.Them })
         {
             _robotModels.TryGetValue(role, out var config);
@@ -1427,6 +1435,10 @@ public partial class SettingsPanel : Control
             }
         }
 
+        var packErrors = new List<string>();
+        var usPack = ReadCollisionPackDraft(RoleNames.Us, packErrors);
+        var themPack = ReadCollisionPackDraft(RoleNames.Them, packErrors);
+
         var draft = _settings with
         {
             Window = new WindowSettings
@@ -1458,6 +1470,8 @@ public partial class SettingsPanel : Control
                     .Select(row => row.ChannelId)
                     .ToList(),
                 SensorOffsets = CollectSensorOffsets(),
+                UsCollisionPack = usPack,
+                ThemCollisionPack = themPack,
             },
             Vision = new VisionSettings
             {
@@ -1475,10 +1489,11 @@ public partial class SettingsPanel : Control
             DomainRandomizationPreset = ReadDrPresetDraft(),
         };
         var errors = draft.Validate().ToArray();
-        if (errors.Length > 0)
+        if (packErrors.Count > 0 || errors.Length > 0)
         {
             // R3.4: 校验消息本体保持结构化英文 (DesktopSettings.Validate 不动), 显示层中文化。
-            ShowError(string.Join("\n", errors.Select(LocalizeValidationError)));
+            var allErrors = packErrors.Concat(errors.Select(LocalizeValidationError));
+            ShowError(string.Join("\n", allErrors));
             return;
         }
         _settings = draft;
@@ -1588,6 +1603,13 @@ public partial class SettingsPanel : Control
         _vehicleNote = AddNoteLabel(specCard, "", 11, Blue);
         UpdateVehicleNote();
 
+        var packCard = MakeSectionCard(page, "车型 3D 物理碰撞资产包（分角色）", Green,
+            "为我方与对手独立指定多凸块 3D 碰撞包（vehicles/<id>/ 或自定义包目录）；留空 = 跟随场景默认。"
+            + "MuJoCo 启用全 3D 多凸块与自带四轮，Legacy 2D 仅消费 footprint2d 二维包络；未手动绑 .glb 时自动按碰撞包渲染，按 F3 可叠加线框核对。");
+        packCard.AddChild(BuildCollisionPackRoleSection(RoleNames.Us, "我方 · BLUE", Blue));
+        packCard.AddChild(BuildCollisionPackRoleSection(RoleNames.Them, "对手 · RED", Red));
+        RefreshCollisionPackOptions();
+
         var sensorCard = MakeSectionCard(page, "传感器覆盖", Blue,
             "以预设为基底克隆自定义 profile 写入双方车辆：整路禁用或按车体系偏移挂点；切换预设保留同名通道未应用编辑。");
 
@@ -1627,6 +1649,126 @@ public partial class SettingsPanel : Control
 
         page.AddChild(new Control { CustomMinimumSize = new Vector2(0, 8) });
         return scroll;
+    }
+
+    /// <summary>单个 role 的车型 3D 物理碰撞资产包选择器: 内置枚举下拉 + 可选自定义包目录。</summary>
+    private Control BuildCollisionPackRoleSection(string role, string title, Color accent)
+    {
+        var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        panel.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceInset, UiTheme.RadiusControl, 10, 8));
+        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 6);
+        panel.AddChild(box);
+        UiTheme.CreateLabel(box, title, 12, accent, UiTheme.SansSemiBold, clipText: false);
+
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 8);
+        var packLabel = AddLabel(row, "预设包", 11, Secondary, new Vector2(54, 0));
+        packLabel.SizeFlagsHorizontal = SizeFlags.Fill;
+        var selector = MakeDynamicOption();
+        selector.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        selector.TooltipText = "选择 vehicles/ 内置碰撞包，或切到“自定义包目录…”指定本地导出的 vehicle-pack-v1 目录。";
+        selector.ItemSelected += _ => UpdateCollisionPackInputs(role);
+        row.AddChild(selector);
+        box.AddChild(row);
+        _packSelectors[role] = selector;
+
+        var customRow = MakePathRow(SettingsText.CollisionPackPlaceholder(role),
+            "选择车型碰撞包目录（含 vehicle-pack.json + hull_*.stl）", filter: "", directory: true, out var customInput);
+        customInput.TooltipText = "仅在“自定义包目录…”时生效：输入或浏览包含 vehicle-pack.json 的目录。";
+        box.AddChild(customRow);
+        _packCustomInputs[role] = customInput;
+        return panel;
+    }
+
+    private void RefreshCollisionPackOptions()
+    {
+        var items = new List<(string Label, string Id)>
+        {
+            ("跟随场景默认（不覆盖）", ""),
+        };
+        foreach (var pack in VehiclePackHost.DiscoverBuiltInPacks(_repoRoot))
+        {
+            items.Add(($"{pack.Name}（{pack.Id} · {pack.HullCount} 凸块）", pack.Id));
+        }
+        items.Add(("自定义包目录…", CustomPackOptionId));
+        foreach (var selector in _packSelectors.Values)
+        {
+            PopulateDynamicOption(selector, items);
+        }
+    }
+
+    private void LoadCollisionPackControl(string role, string? packValue)
+    {
+        if (!_packSelectors.TryGetValue(role, out var selector) || !_packCustomInputs.TryGetValue(role, out var custom))
+        {
+            return;
+        }
+        var trimmed = string.IsNullOrWhiteSpace(packValue) ? "" : packValue.Trim();
+        if (trimmed.Length == 0)
+        {
+            SelectById(selector, "");
+            custom.Text = "";
+        }
+        else if (OptionIds(selector).Contains(trimmed, StringComparer.Ordinal))
+        {
+            SelectById(selector, trimmed);
+            custom.Text = "";
+        }
+        else
+        {
+            SelectById(selector, CustomPackOptionId);
+            custom.Text = trimmed;
+        }
+        UpdateCollisionPackInputs(role);
+    }
+
+    private void UpdateCollisionPackInputs(string role)
+    {
+        if (!_packSelectors.TryGetValue(role, out var selector) || !_packCustomInputs.TryGetValue(role, out var custom))
+        {
+            return;
+        }
+        var isCustom = GetSelectedId(selector, "") == CustomPackOptionId;
+        custom.Editable = isCustom;
+        if (_pathBrowseButtons.TryGetValue(custom, out var browse))
+        {
+            browse.Disabled = !isCustom;
+        }
+    }
+
+    private string? ReadCollisionPackDraft(string role, List<string> errors)
+    {
+        if (!_packSelectors.TryGetValue(role, out var selector))
+        {
+            return null;
+        }
+        var selected = GetSelectedId(selector, "");
+        if (selected.Length == 0)
+        {
+            return null;
+        }
+        var roleLabel = role == RoleNames.Us ? "我方" : "对手";
+        string value;
+        if (selected == CustomPackOptionId)
+        {
+            value = _packCustomInputs.TryGetValue(role, out var input) ? input.Text.Trim() : "";
+            if (value.Length == 0)
+            {
+                errors.Add($"{roleLabel}选择了“自定义包目录”，但未填写包含 vehicle-pack.json 的目录路径。");
+                return null;
+            }
+        }
+        else
+        {
+            value = selected;
+        }
+        if (VehiclePackHost.ValidatePackReference(value, _repoRoot) is { } validationError)
+        {
+            errors.Add($"{roleLabel}车型碰撞包无效：{validationError}");
+        }
+        return value;
     }
 
     /// <summary>单个 role 的外观模型输入块: glb 路径 + scale/yawOffset/heightOffset 三修正项。</summary>
@@ -2306,6 +2448,7 @@ public partial class SettingsPanel : Control
     {
         CloseBlockLayoutConfirm(cancelEdits: true);
         _settings = DesktopSettings.Default;
+        RefreshCollisionPackOptions();
         LoadControls(_settings);
         ResetRobotModelControls();
         ClearError();
@@ -2481,6 +2624,30 @@ public partial class SettingsPanel : Control
         option.SetMeta(SettingsOptionIds.MetaKey, ids);
         ApplyOptionTheme(option);
         return option;
+    }
+
+    /// <summary>动态填充枚举用的下拉控件 (与 MakeOption 共用 SettingsOptionIds.MetaKey 语义)。</summary>
+    private static OptionButton MakeDynamicOption()
+    {
+        var option = new OptionButton
+        {
+            CustomMinimumSize = new Vector2(150, 34),
+            FocusMode = FocusModeEnum.All,
+        };
+        ApplyOptionTheme(option);
+        return option;
+    }
+
+    private static void PopulateDynamicOption(OptionButton option, IReadOnlyList<(string Label, string Id)> items)
+    {
+        option.Clear();
+        var ids = new string[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            option.AddItem(items[i].Label);
+            ids[i] = items[i].Id;
+        }
+        option.SetMeta(SettingsOptionIds.MetaKey, ids);
     }
 
     /// <summary>控件登记的 id 表 (MakeOption 写入 Meta; 缺失 = 空表, 走 fallback)。</summary>

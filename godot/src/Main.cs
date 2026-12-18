@@ -15,6 +15,7 @@
 
 using Godot;
 using Sim.Core;
+using Sim.Hosting;
 using Sim.Protocol;
 
 namespace Sim.GodotShell;
@@ -99,6 +100,9 @@ public partial class Main : Node
     private long _lastEventTick = -1;
     private SessionMode _lastEventMode;
     private bool _debugOverlayEnabled;
+    private string? _cliVehiclePackUs;
+    private string? _cliVehiclePackThem;
+    private string? _startupPackFallbackNotice;
 
     public override void _Ready()
     {
@@ -119,6 +123,16 @@ public partial class Main : Node
         if (spIndex >= 0 && spIndex + 1 < userArgs.Length)
         {
             ScenarioPath = ResolveUserPath(userArgs[spIndex + 1]);
+        }
+        var packUsIdx = Array.IndexOf(userArgs, "--vehicle-pack-us");
+        if (packUsIdx >= 0 && packUsIdx + 1 < userArgs.Length)
+        {
+            _cliVehiclePackUs = userArgs[packUsIdx + 1].Trim();
+        }
+        var packThemIdx = Array.IndexOf(userArgs, "--vehicle-pack-them");
+        if (packThemIdx >= 0 && packThemIdx + 1 < userArgs.Length)
+        {
+            _cliVehiclePackThem = userArgs[packThemIdx + 1].Trim();
         }
         // 批2"比赛/场景"页的"跟随启动场景"档锚点 (后续导入/编辑器/覆盖都只改
         // 运行时 ScenarioPath, 不动启动档)。
@@ -180,6 +194,11 @@ public partial class Main : Node
         _settingsPanel.PreflightCompleted += (role, ok, message)
             => _hud.ShowPreflightNotice(role, ok, message);
         _hud.ConfigureSettings(OpenSettings);
+        if (_startupPackFallbackNotice is { } packNotice)
+        {
+            _hud.ShowNotice(packNotice, ok: false);
+            _startupPackFallbackNotice = null;
+        }
         _hud.ConfigureDebugOverlay(ToggleDebugOverlay);
         _hud.ConfigureFastReplay(TriggerFastDeterministicReplay, RequestSaveCurrentReplay);
         _realReview = new RealMatchReviewPanel { Name = "RealMatchReviewPanel" };
@@ -1496,9 +1515,10 @@ public partial class Main : Node
     private Scenario BuildScenario()
     {
         // 启动模板 = 无桌面覆盖的原始场景值 (指向"跟随启动场景"档); 场景文件覆盖
-        // (设置里的"比赛/场景"页) 只在模板选择这一层生效, 之后才叠加桌面覆盖链。
+        // (设置里的"比赛/场景"页) 只在模板选择这一层生效, 之后再叠加 CLI 与桌面覆盖链。
         _startupScenarioTemplate ??= LoadBaseScenarioTemplate();
         var template = LoadMatchOverrideScenarioTemplate() ?? _startupScenarioTemplate;
+        template = ApplyCliVehiclePacks(template);
         _scenarioTemplate = template;
         return ApplyDesktopSettings(template);
     }
@@ -1508,6 +1528,27 @@ public partial class Main : Node
         => string.IsNullOrEmpty(ScenarioPath)
             ? new Scenario { Seed = Seed, Blocks = OfficialLayout.Blocks }
             : ProtocolJson.Deserialize<Scenario>(System.IO.File.ReadAllText(ScenarioPath));
+
+    private Scenario ApplyCliVehiclePacks(Scenario scenario)
+    {
+        if (string.IsNullOrEmpty(_cliVehiclePackUs) && string.IsNullOrEmpty(_cliVehiclePackThem))
+        {
+            return scenario;
+        }
+        var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
+        foreach (var (role, pack) in new[] { (RoleNames.Us, _cliVehiclePackUs), (RoleNames.Them, _cliVehiclePackThem) })
+        {
+            if (string.IsNullOrEmpty(pack))
+            {
+                continue;
+            }
+            var profile = vehicles.TryGetValue(role, out var existing) && existing is not null
+                ? existing
+                : VehicleProfile.Default;
+            vehicles[role] = profile with { CollisionPack = pack };
+        }
+        return scenario with { Vehicles = vehicles };
+    }
 
     /// <summary>
     /// 设置里"比赛/场景"页选的场景文件 → 启动模板。空 = 跟随启动场景 (返回 null);
@@ -1571,9 +1612,10 @@ public partial class Main : Node
         var configured = _settings.ApplyPerceptionSelection(
             _settings.ApplyControllerSelection(
             _settings.ApplyVehicleOverrides(
+            _settings.ApplyCollisionPackOverrides(
             _settings.ApplyBlocks(
             _settings.ApplySimulationParameters(
-            _settings.ApplyMatchOverrides(template))))));
+            _settings.ApplyMatchOverrides(template)))))));
         var derived = _settings.ApplyDomainRandomization(configured, out var drSummary);
         _activeDrSummary = drSummary;
         if (drSummary is not null)
@@ -1583,13 +1625,13 @@ public partial class Main : Node
         return derived;
     }
 
-    // 响亮回退(同视觉源预检先例): 场景文件读不到时给指路报错并回退官方布局,
-    // 不留一个没建起场景的空窗口。
+    // 响亮回退(同视觉源预检先例): 场景文件读不到或碰撞包路径失效时给指路报错并回退默认配置,
+    // 不留一个没建起场景或阻塞 F10 设置的空窗口(回放加载与 parity-check 仍保持严格拒绝)。
     private Scenario BuildScenarioWithFallback()
     {
         try
         {
-            return BuildScenario();
+            return SanitizeBrokenCollisionPacksForStartup(BuildScenario());
         }
         catch (Exception e)
         {
@@ -1606,8 +1648,51 @@ public partial class Main : Node
                 _matchOverrideScenarioFailed = true;
             }
             ScenarioPath = "";
-            return BuildScenario();
+            return SanitizeBrokenCollisionPacksForStartup(BuildScenario());
         }
+    }
+
+    private Scenario SanitizeBrokenCollisionPacksForStartup(Scenario scenario)
+    {
+        if (scenario.Vehicles is null)
+        {
+            return scenario;
+        }
+        var repoRoot = RepoRootPath();
+        Dictionary<string, VehicleProfile>? updated = null;
+        List<string>? warnings = null;
+        foreach (var role in new[] { RoleNames.Us, RoleNames.Them })
+        {
+            if (!scenario.Vehicles.TryGetValue(role, out var profile) || profile is null
+                || string.IsNullOrWhiteSpace(profile.CollisionPack))
+            {
+                continue;
+            }
+            if (VehiclePackHost.ValidatePackReference(profile.CollisionPack, repoRoot) is not { } error)
+            {
+                continue;
+            }
+            var roleLabel = role == RoleNames.Us ? "我方" : "对手";
+            GD.PushError($"[vehicle-pack] 启动时忽略失效{roleLabel}碰撞包 '{profile.CollisionPack}': {error} —— 已回退默认几何");
+            updated ??= new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
+            updated[role] = profile with { CollisionPack = null };
+            if (role == RoleNames.Us && string.Equals(_cliVehiclePackUs, profile.CollisionPack.Trim(), StringComparison.Ordinal))
+            {
+                _cliVehiclePackUs = null;
+            }
+            else if (role == RoleNames.Them && string.Equals(_cliVehiclePackThem, profile.CollisionPack.Trim(), StringComparison.Ordinal))
+            {
+                _cliVehiclePackThem = null;
+            }
+            warnings ??= [];
+            warnings.Add($"{roleLabel} '{profile.CollisionPack}'");
+        }
+        if (updated is null)
+        {
+            return scenario;
+        }
+        _startupPackFallbackNotice = $"失效碰撞包已回退默认几何（可按 F10 重新选择）：{string.Join("，", warnings!)}";
+        return scenario with { Vehicles = updated };
     }
 
     private static string RepoRootPath()
@@ -1720,10 +1805,17 @@ public partial class Main : Node
     private void ApplyScenarioToShell(Scenario scenario)
     {
         _visualizer.Configure(scenario);
+        _visualizer.ConfigureCollisionPacks(scenario, RepoRootPath());
         var model = new FieldModel(scenario.Field);
         var (cx, cy) = model.CenterWorld;
         _camera.ConfigureArena(new Vec3(cx, 0, cy), scenario.Field.FieldSize);
         ApplyRobotModels();
+        if (!MatchEngineHost.UsesMujocoFactory(scenario)
+            && scenario.Vehicles.Values.Any(v => v is not null && !string.IsNullOrWhiteSpace(v.CollisionPack)))
+        {
+            GD.Print($"[vehicle-pack] {VehiclePackHost.LegacyFootprintNotice}");
+            _hud?.ShowNotice(VehiclePackHost.LegacyFootprintNotice, 5.0);
+        }
         // 场景重建 = 新比赛/新回放: 事件栏缓冲清空。
         _eventBuffer.Clear();
         _lastEventTick = -1;
@@ -1746,22 +1838,37 @@ public partial class Main : Node
 
     private void ApplyRobotModels()
     {
-        if (_robotModels is null)
-        {
-            return;
-        }
         foreach (var role in new[] { RoleNames.Us, RoleNames.Them })
         {
-            var config = _robotModels.TryGetValue(role, out var c) ? c : null;
-            var error = RobotModelLoader.Apply(_visualizer.RobotRoot(role), config);
-            if (error is not null)
+            var manual = _robotModels is not null && _robotModels.TryGetValue(role, out var c) ? c : null;
+            if (manual is { IsEmpty: false })
             {
-                GD.PrintErr($"[models] {role}: {error} (已回退 primitive)");
+                var error = RobotModelLoader.Apply(_visualizer.RobotRoot(role), manual);
+                if (error is not null)
+                {
+                    GD.PrintErr($"[models] {role}: {error} (已回退碰撞包/primitive)");
+                    _visualizer.SetPackVisualVisible(role, _visualizer.HasPackVisual(role));
+                }
+                else
+                {
+                    _visualizer.SetPackVisualVisible(role, false);
+                    GD.Print($"[models] {role}: 已应用外观模型 {manual.Path}");
+                }
+                continue;
             }
-            else if (config is { IsEmpty: false })
+            if (_visualizer.PackVisualGlbPath(role) is { } packGlb)
             {
-                GD.Print($"[models] {role}: 已应用外观模型 {config.Path}");
+                var error = RobotModelLoader.Apply(_visualizer.RobotRoot(role), new RobotModelConfig { Path = packGlb });
+                if (error is null)
+                {
+                    _visualizer.SetPackVisualVisible(role, false);
+                    GD.Print($"[models] {role}: 已应用碰撞包配套外观 {packGlb}");
+                    continue;
+                }
+                GD.PrintErr($"[models] {role}: 碰撞包外观失败 {error} (已回退程序化网格)");
             }
+            _ = RobotModelLoader.Apply(_visualizer.RobotRoot(role), null);
+            _visualizer.SetPackVisualVisible(role, _visualizer.HasPackVisual(role));
         }
     }
 
@@ -1915,6 +2022,28 @@ public partial class Main : Node
                 + string.Join(System.Environment.NewLine, errors.Select(error => "· " + error))
                 + System.Environment.NewLine + $"（文件: {path}）");
             return;
+        }
+        if (bundle.Settings?.Vehicle is { } bundleVehicle)
+        {
+            var repoRoot = RepoRootPath();
+            var packErrors = new List<string>();
+            foreach (var (roleLabel, packRef) in new[]
+            {
+                ("我方", bundleVehicle.UsCollisionPack),
+                ("对手", bundleVehicle.ThemCollisionPack),
+            })
+            {
+                if (VehiclePackHost.ValidatePackReference(packRef, repoRoot) is { } packErr)
+                {
+                    packErrors.Add($"· {roleLabel}车型碰撞包不可用：{packErr}");
+                }
+            }
+            if (packErrors.Count > 0)
+            {
+                ReportBundleImportFailure("配置包内的车型碰撞包无效或缺失" + System.Environment.NewLine
+                    + string.Join(System.Environment.NewLine, packErrors));
+                return;
+            }
         }
 
         var lines = new List<string> { "导入将覆盖以下内容:" };
@@ -2412,7 +2541,7 @@ public partial class Main : Node
         var overlayFrame = _debugOverlayEnabled && !_realReview.IsOpen && !_editor.Active && snapshot is not null
             ? DebugOverlayProjection.From(snapshot, _session.Engine.Scenario.Field.PlatformHeight)
             : null;
-        _visualizer.ShowDebugOverlay(overlayFrame);
+        _visualizer.ShowDebugOverlay(overlayFrame, snapshot);
         if (_realReview.IsOpen)
         {
             _hud.SetRealReviewMode(true, _realReview.DrawerWidth);

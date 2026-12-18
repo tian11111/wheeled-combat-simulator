@@ -342,6 +342,12 @@ public sealed record VehicleProfile
     /// <summary>Optional additive lighting/calibration DC bias on gray channels ([-200, 200]); null/0 = off.</summary>
     public double? GrayBias { get; init; }
 
+    /// <summary>
+    /// Optional 3D physical collision pack id (under vehicles/&lt;id&gt;) or directory path
+    /// (additive; null/omitted = default v1/v2 geometry, bit-identical legacy paths).
+    /// </summary>
+    public string? CollisionPack { get; init; }
+
     /// <summary>Optional additive calibration DC bias on IR channels ([-0.25, 0.25]); null/0 = off.</summary>
     public double? IrBias { get; init; }
 
@@ -440,6 +446,13 @@ public sealed record VehicleProfile
         if (IrBias is { } irBias && (!double.IsFinite(irBias) || irBias < -0.25 || irBias > 0.25))
         {
             yield return $"vehicle profile '{Id}': irBias must be in [-0.25, 0.25].";
+        }
+        if (CollisionPack is not null
+            && (string.IsNullOrWhiteSpace(CollisionPack)
+                || CollisionPack.Length > 512
+                || CollisionPack.IndexOfAny(['\r', '\n', '\0']) >= 0))
+        {
+            yield return $"vehicle profile '{Id}': collisionPack must be a non-empty pack id or path without control characters.";
         }
     }
 

@@ -48,7 +48,9 @@ public static class DesktopSettingsDiff
             && (left?.WheelRadius ?? 0.0325) == (right?.WheelRadius ?? 0.0325)
             && (left?.SensorProfileId ?? "") == (right?.SensorProfileId ?? "")
             && SetEqual(left?.SensorDisabled, right?.SensorDisabled)
-            && SensorOffsetsEqual(left?.SensorOffsets, right?.SensorOffsets);
+            && SensorOffsetsEqual(left?.SensorOffsets, right?.SensorOffsets)
+            && (left?.UsCollisionPack ?? "") == (right?.UsCollisionPack ?? "")
+            && (left?.ThemCollisionPack ?? "") == (right?.ThemCollisionPack ?? "");
 
     private static bool MatchOverridesEqual(MatchOverrides? left, MatchOverrides? right)
         => (left?.PhysicsBackendOverride ?? "") == (right?.PhysicsBackendOverride ?? "")

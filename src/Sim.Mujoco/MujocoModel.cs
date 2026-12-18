@@ -1,11 +1,31 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using Sim.Core;
 using Sim.Protocol;
 
 namespace Sim.Mujoco;
+
+/// <summary>单角色生成元数据: 车体 geom 名、出生/复位高度、轮半径、电机参数与轮地各向异性接触标志。</summary>
+internal sealed record GeneratedRoleMeta(
+    IReadOnlyList<string> BodyGeomNames,
+    double SpawnHeightAboveGround,
+    double ResetHeightAboveGround,
+    double WheelRadius,
+    double NoLoadSpeed,
+    double StallTorque,
+    bool UseAnisotropicWheelContact);
+
+/// <summary>生成结果 + 每角色元数据(碰撞包路径与默认路径共用)。</summary>
+internal sealed record GeneratedModel(
+    string Xml,
+    IReadOnlyList<MujocoMeshAsset> Assets,
+    string Sha256,
+    GeneratedRoleMeta Us,
+    GeneratedRoleMeta Them,
+    bool HasAnyCollisionPack);
 
 /// <summary>Versioned, deterministic contact model. All coordinates are SI, Z up.</summary>
 internal static class MujocoModel
@@ -129,6 +149,41 @@ internal static class MujocoModel
     internal static (string Xml, IReadOnlyList<MujocoMeshAsset> Assets, string Sha256) Generate(PhysicsBackendContext context)
         => Generate(context, IsV2(context) ? MujocoMeshAssets.Load() : Array.Empty<MujocoMeshAsset>());
 
+    /// <summary>任一角色配置了车型碰撞包(vehicle-pack-v1)即走按角色独立生成路径; 否则逐位原路径。</summary>
+    internal static bool HasAnyCollisionPack(PhysicsBackendContext context)
+        => !string.IsNullOrWhiteSpace(context.Us.Vehicle.CollisionPack)
+            || !string.IsNullOrWhiteSpace(context.Them.Vehicle.CollisionPack);
+
+    /// <summary>
+    /// 带每角色元数据的生成入口: 未配置碰撞包时调用既有 <see cref="Generate(PhysicsBackendContext, IReadOnlyList{MujocoMeshAsset}, WheelContactOptions)"/>
+    /// 原路径(XML/资产/哈希逐位不变), 只额外按既有常量补出元数据。
+    /// </summary>
+    internal static GeneratedModel GenerateDetailed(PhysicsBackendContext context,
+        IReadOnlyList<MujocoMeshAsset>? v2Assets = null, WheelContactOptions wheelContact = default)
+    {
+        var isV2 = IsV2(context);
+        var defaultAssets = isV2 ? (v2Assets ?? MujocoMeshAssets.Load()) : Array.Empty<MujocoMeshAsset>();
+        if (HasAnyCollisionPack(context))
+        {
+            return GenerateWithPacks(context, defaultAssets, wheelContact);
+        }
+        var (xml, assets, sha) = Generate(context, defaultAssets, wheelContact);
+        return new GeneratedModel(xml, assets, sha,
+            DefaultRoleMeta(context, RoleNames.Us), DefaultRoleMeta(context, RoleNames.Them), false);
+    }
+
+    private static GeneratedRoleMeta DefaultRoleMeta(PhysicsBackendContext context, string role)
+        => new(
+            IsV2(context)
+                ? [$"robot_chassis_{role}", $"robot_shovel_{role}"]
+                : [$"robot_body_{role}", $"robot_shovel_{role}"],
+            RadiusFor(context) + SpawnAxleOffset(context),
+            RadiusFor(context) + ResetAxleOffset(context),
+            RadiusFor(context),
+            MjcNoLoadSpeed,
+            MjcStallTorque,
+            IsV2(context));
+
     /// <summary>
     /// 显式资产版本(测试注入用): 资产内容参与 <paramref name="context"/> 对应模型的哈希,
     /// 改一个字节则 ModelSha256 必变。非 v2 场景忽略传入资产。
@@ -137,6 +192,11 @@ internal static class MujocoModel
         PhysicsBackendContext context, IReadOnlyList<MujocoMeshAsset> assets,
         WheelContactOptions wheelContact = default)
     {
+        if (HasAnyCollisionPack(context))
+        {
+            var packed = GenerateWithPacks(context, IsV2(context) ? assets : Array.Empty<MujocoMeshAsset>(), wheelContact);
+            return (packed.Xml, packed.Assets, packed.Sha256);
+        }
         var field = context.Scenario.Field;
         var isV2 = IsV2(context);
         var used = isV2 ? assets : Array.Empty<MujocoMeshAsset>();
@@ -180,6 +240,167 @@ internal static class MujocoModel
         sb.Append("</mujoco>");
         var xml = sb.ToString();
         return (xml, used, Hash(xml, used, wheelContact.ResolvedLateralSlide(isV2)));
+    }
+
+    /// <summary>
+    /// 按角色独立生成: 配置了碰撞包的角色用包内多凸块 + 自带四轮/配重/电机, 另一角色按场景 v1/v2 原样生成。
+    /// 资产在内存 VFS 里按角色加前缀(us_/them_)防重名; 全部 STL 字节折进 ModelSha256。
+    /// </summary>
+    private static GeneratedModel GenerateWithPacks(PhysicsBackendContext context,
+        IReadOnlyList<MujocoMeshAsset> defaultAssets, WheelContactOptions wheelContact)
+    {
+        var field = context.Scenario.Field;
+        var isV2 = IsV2(context);
+        var roles = new[] { context.Us, context.Them };
+        var packs = roles.Select(r => string.IsNullOrWhiteSpace(r.Vehicle.CollisionPack)
+            ? null
+            : VehiclePackLoader.Load(r.Vehicle.CollisionPack!)).ToArray();
+
+        var assets = new List<MujocoMeshAsset>();
+        var needsDefaultMeshes = isV2 && packs.Any(p => p is null);
+        if (needsDefaultMeshes)
+        {
+            foreach (var name in MujocoMeshAssets.Required)
+            {
+                var asset = defaultAssets.FirstOrDefault(a => a.Name == name)
+                    ?? throw new ArgumentException($"MuJoCo model v2 requires mesh asset '{name}'.", nameof(defaultAssets));
+                assets.Add(asset);
+            }
+        }
+        for (var i = 0; i < roles.Length; i++)
+        {
+            if (packs[i] is { } pack)
+            {
+                foreach (var hull in pack.Hulls)
+                {
+                    assets.Add(new MujocoMeshAsset($"{roles[i].Role}_{hull.LogicalFileName}", hull.StlBytes));
+                }
+            }
+        }
+
+        var sb = new StringBuilder(16384);
+        Header(sb, isV2);
+        sb.Append("<asset>");
+        if (needsDefaultMeshes)
+        {
+            foreach (var mesh in Meshes)
+            {
+                sb.Append("<mesh name=\"").Append(mesh.Geom).Append("\" file=\"").Append(mesh.File)
+                    .Append("\" maxhullvert=\"256\"/>");
+            }
+        }
+        for (var i = 0; i < roles.Length; i++)
+        {
+            if (packs[i] is { } pack)
+            {
+                for (var h = 0; h < pack.Hulls.Count; h++)
+                {
+                    var escapedFile = SecurityElement.Escape($"{roles[i].Role}_{pack.Hulls[h].LogicalFileName}")
+                        ?? $"{roles[i].Role}_hull_{h}.stl";
+                    sb.Append("<mesh name=\"").Append(roles[i].Role).Append("_hull_").Append(h)
+                        .Append("\" file=\"").Append(escapedFile)
+                        .Append("\" maxhullvert=\"256\"/>");
+                }
+            }
+        }
+        sb.Append("</asset>");
+        sb.Append("<worldbody>");
+        Arena(sb, field, context.Field);
+        var metas = new GeneratedRoleMeta[2];
+        for (var i = 0; i < roles.Length; i++)
+        {
+            if (packs[i] is { } pack)
+            {
+                metas[i] = RobotPack(sb, roles[i], pack, context.Field, wheelContact);
+            }
+            else if (isV2)
+            {
+                RobotV2(sb, roles[i], context.Field, wheelContact);
+                metas[i] = DefaultRoleMeta(context, roles[i].Role);
+            }
+            else
+            {
+                Robot(sb, roles[i], context.Field, wheelContact);
+                metas[i] = DefaultRoleMeta(context, roles[i].Role);
+            }
+        }
+        Blocks(sb, context);
+        sb.Append("</worldbody>");
+        Actuators(sb, metas[0], metas[1]);
+        sb.Append("</mujoco>");
+        var xml = sb.ToString();
+        // 碰撞包角色按 v2 轮-地接触口径(各向异性侧向摩擦默认开启)。
+        return new GeneratedModel(xml, assets, Hash(xml, assets, wheelContact.ResolvedLateralSlide(true)),
+            metas[0], metas[1], true);
+    }
+
+    /// <summary>
+    /// 碰撞包车体: 多凸块 mesh geom + 无碰撞配重 + 包内四轮解析圆柱(顺序 FL/FR/RL/RR 与执行器一致)。
+    /// 车体原点 = 轮轴面, 出生高度 = 最低轮面贴地所需的轮轴高度。
+    /// </summary>
+    private static GeneratedRoleMeta RobotPack(StringBuilder sb, RobotRuntime r, ResolvedVehiclePack pack,
+        FieldModel field, WheelContactOptions wheelContact)
+    {
+        var v = r.Vehicle;
+        var manifest = pack.Manifest;
+        var ground = field.StageHeightAt(r.X, r.Y);
+        var axleHeight = manifest.ComputeAxleHeight();
+        var z = ground + axleHeight;
+        var wheelMass = manifest.Wheels.Sum(w => w.Mass);
+        var chassisMass = v.Mass - wheelMass;
+        if (!(chassisMass > 0))
+        {
+            throw new ArgumentException(
+                $"MuJoCo vehicle pack '{manifest.Id}' needs vehicle mass > {wheelMass} kg (wheels), got {v.Mass}.",
+                nameof(r));
+        }
+        var ballastMass = Math.Min(manifest.Ballast.Mass, chassisMass * 0.7);
+        var hullMass = chassisMass - ballastMass;
+        var fractionSum = pack.Hulls.Sum(h => h.Spec.MassFraction);
+
+        sb.Append("<body name=\"robot_").Append(r.Role).Append("\" pos=\"")
+            .Append(N(r.X)).Append(' ').Append(N(r.Y)).Append(' ').Append(N(z))
+            .Append("\" euler=\"0 0 ").Append(N(r.Th)).Append("\"><freejoint name=\"robot_joint_")
+            .Append(r.Role).Append("\"/>");
+        var bodyGeoms = new List<string>(pack.Hulls.Count);
+        for (var h = 0; h < pack.Hulls.Count; h++)
+        {
+            var spec = pack.Hulls[h].Spec;
+            var geomName = $"robot_hull_{r.Role}_{h}";
+            bodyGeoms.Add(geomName);
+            sb.Append("<geom name=\"").Append(geomName).Append("\" type=\"mesh\" mesh=\"")
+                .Append(r.Role).Append("_hull_").Append(h).Append("\" mass=\"")
+                .Append(N(hullMass * spec.MassFraction / fractionSum)).Append('"');
+            if (spec.Friction is { Length: 3 } friction)
+            {
+                sb.Append(" friction=\"").Append(N(friction[0])).Append(' ').Append(N(friction[1]))
+                    .Append(' ').Append(N(friction[2])).Append('"');
+            }
+            sb.Append("/>");
+        }
+        if (ballastMass > 0)
+        {
+            var b = manifest.Ballast;
+            sb.Append("<geom name=\"robot_ballast_").Append(r.Role).Append("\" type=\"box\" pos=\"")
+                .Append(N(b.X)).Append(' ').Append(N(b.Y)).Append(' ').Append(N(b.Z)).Append("\" size=\"")
+                .Append(N(b.HalfSize[0])).Append(' ').Append(N(b.HalfSize[1])).Append(' ').Append(N(b.HalfSize[2]))
+                .Append("\" mass=\"").Append(N(ballastMass))
+                .Append("\" group=\"3\" contype=\"0\" conaffinity=\"0\"/>");
+        }
+        foreach (var slot in VehicleCollisionPackConstants.RequiredWheelNames)
+        {
+            var w = manifest.Wheels.First(x => x.Name == slot);
+            var axle = slot.StartsWith("front", StringComparison.Ordinal) ? "front" : "rear";
+            var side = slot.EndsWith("left", StringComparison.Ordinal) ? "left" : "right";
+            AppendWheel(sb, $"{r.Role}_{axle}_{side}", w.X, w.Y, w.Z, w.Radius, w.HalfWidth, w.Mass,
+                isV2: true, wheelContact);
+        }
+        sb.Append("</body>");
+        return new GeneratedRoleMeta(
+            bodyGeoms, axleHeight, axleHeight, manifest.Wheels.Average(w => w.Radius),
+            manifest.Motor?.NoLoadSpeed ?? MjcNoLoadSpeed,
+            manifest.Motor?.StallTorque ?? MjcStallTorque,
+            UseAnisotropicWheelContact: true);
     }
 
     /// <summary>资产在 MJCF 里的 mesh 名与逻辑文件名(v2)。</summary>
@@ -247,6 +468,26 @@ internal static class MujocoModel
                 .Append(N(field.BlockSize / 2)).Append("\" mass=\"0.3\" friction=\"0.6 0.01 0.002\"/>");
             sb.Append("</body>");
         }
+    }
+
+    /// <summary>按角色电机参数写执行器(碰撞包可覆写 2342 真值); kv = 堵转扭矩/空载角速度。</summary>
+    private static void Actuators(StringBuilder sb, GeneratedRoleMeta us, GeneratedRoleMeta them)
+    {
+        sb.Append("<actuator>");
+        foreach (var (role, meta) in new[] { (RoleNames.Us, us), (RoleNames.Them, them) })
+        {
+            foreach (var axle in new[] { "front", "rear" })
+            foreach (var side in new[] { "left", "right" })
+            {
+                sb.Append("<velocity name=\"motor_").Append(role).Append('_').Append(axle).Append('_').Append(side)
+                    .Append("\" joint=\"wheel_").Append(role).Append('_').Append(axle).Append('_').Append(side)
+                    .Append("\" kv=\"").Append(N(meta.StallTorque / meta.NoLoadSpeed))
+                    .Append("\" ctrllimited=\"true\" ctrlrange=\"-").Append(N(meta.NoLoadSpeed))
+                    .Append(' ').Append(N(meta.NoLoadSpeed)).Append("\" forcelimited=\"true\" forcerange=\"-")
+                    .Append(N(meta.StallTorque)).Append(' ').Append(N(meta.StallTorque)).Append("\"/>");
+            }
+        }
+        sb.Append("</actuator>");
     }
 
     private static void Actuators(StringBuilder sb)
@@ -381,36 +622,42 @@ internal static class MujocoModel
         foreach (var (axle, x) in new[] { ("front", frontX), ("rear", rearX) })
         foreach (var (side, y) in new[] { ("left", leftY), ("right", rightY) })
         {
-            var name = $"{r.Role}_{axle}_{side}";
-            sb.Append("<body name=\"wheel_body_").Append(name).Append("\" pos=\"")
-                .Append(N(x)).Append(' ').Append(N(y)).Append(' ').Append(N(localZ)).Append("\">");
-            sb.Append("<joint name=\"wheel_").Append(name)
-                .Append("\" type=\"hinge\" axis=\"0 1 0\" damping=\"0.02\"/>");
-            sb.Append("<geom name=\"wheel_geom_").Append(name)
-                .Append("\" type=\"cylinder\" euler=\"1.5707963267948966 0 0\" size=\"")
-                .Append(N(radius)).Append(' ').Append(N(halfWidth))
-                .Append("\" mass=\"").Append(N(mass));
-            var (condim, slide, spin, roll) = (wheelContact ?? default).Resolved(isV2);
-            if (condim != 3)
-            {
-                sb.Append("\" condim=\"").Append(condim);
-            }
-            // solref 注入点(2026-10-03 M1): 未设置(0) ⇒ 历史字面量 "0.02 1"
-            // (逐字节不变); 设置 ⇒ "{N(t)} 1"(damping ratio 恒 1, 取值域
-            // timeconst ≥ 2×MjcTimestep 见 WheelContactOptions.SolRefTimeconst)。
-            var solrefTimeconst = (wheelContact ?? default).SolRefTimeconst;
-            sb.Append("\" friction=\"").Append(N(slide)).Append(' ').Append(N(spin))
-                .Append(' ').Append(N(roll)).Append("\" solref=\"");
-            if (solrefTimeconst > 0)
-            {
-                sb.Append(N(solrefTimeconst)).Append(" 1\"/>");
-            }
-            else
-            {
-                sb.Append(N(WheelSolrefTimeconstLiteral)).Append(" 1\"/>");
-            }
-            sb.Append("</body>");
+            AppendWheel(sb, $"{r.Role}_{axle}_{side}", x, y, localZ, radius, halfWidth, mass, isV2, wheelContact);
         }
+    }
+
+    /// <summary>单个驱动轮(体 + hinge + 圆柱 geom); v1/v2 与碰撞包共用同一份字节写法。</summary>
+    private static void AppendWheel(StringBuilder sb, string name, double x, double y, double localZ,
+        double radius, double halfWidth, double mass, bool isV2, WheelContactOptions? wheelContact)
+    {
+        sb.Append("<body name=\"wheel_body_").Append(name).Append("\" pos=\"")
+            .Append(N(x)).Append(' ').Append(N(y)).Append(' ').Append(N(localZ)).Append("\">");
+        sb.Append("<joint name=\"wheel_").Append(name)
+            .Append("\" type=\"hinge\" axis=\"0 1 0\" damping=\"0.02\"/>");
+        sb.Append("<geom name=\"wheel_geom_").Append(name)
+            .Append("\" type=\"cylinder\" euler=\"1.5707963267948966 0 0\" size=\"")
+            .Append(N(radius)).Append(' ').Append(N(halfWidth))
+            .Append("\" mass=\"").Append(N(mass));
+        var (condim, slide, spin, roll) = (wheelContact ?? default).Resolved(isV2);
+        if (condim != 3)
+        {
+            sb.Append("\" condim=\"").Append(condim);
+        }
+        // solref 注入点(2026-10-03 M1): 未设置(0) ⇒ 历史字面量 "0.02 1"
+        // (逐字节不变); 设置 ⇒ "{N(t)} 1"(damping ratio 恒 1, 取值域
+        // timeconst ≥ 2×MjcTimestep 见 WheelContactOptions.SolRefTimeconst)。
+        var solrefTimeconst = (wheelContact ?? default).SolRefTimeconst;
+        sb.Append("\" friction=\"").Append(N(slide)).Append(' ').Append(N(spin))
+            .Append(' ').Append(N(roll)).Append("\" solref=\"");
+        if (solrefTimeconst > 0)
+        {
+            sb.Append(N(solrefTimeconst)).Append(" 1\"/>");
+        }
+        else
+        {
+            sb.Append(N(WheelSolrefTimeconstLiteral)).Append(" 1\"/>");
+        }
+        sb.Append("</body>");
     }
 
     private static void AppendChamfers(StringBuilder sb, Region p, double height)

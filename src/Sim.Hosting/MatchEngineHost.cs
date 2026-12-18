@@ -66,6 +66,8 @@ public static class MatchEngineHost
         IPhysicsBackendFactory? factory, ContactResolveOptions? contactOptions)
     {
         ArgumentNullException.ThrowIfNull(scenario);
+        // 车型碰撞包: 严格加载并把 footprint2d 投影进车辆包络; 未配置任何包时返回同一场景实例(位不变)。
+        scenario = VehiclePackHost.PrepareScenario(scenario, out _);
         // Legacy construction never touches the native loader.
         return UsesMujocoFactory(scenario)
             ? new MatchEngine(scenario, visionAdapter, factory ?? MujocoPhysicsBackendFactory.Instance,

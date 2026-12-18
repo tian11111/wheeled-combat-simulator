@@ -117,7 +117,36 @@ def main() -> int:
         chk3 = run_step([*cli, "replay-check", str(them_replay_path)], repo)
         assert "PASS:" in chk3.stdout
 
-        print("[selftest] PASS: builtin(8/8 + replay-check), external(2/2, 0 faults) & realistic+DR+hardware-matrix(4/4, 0 faults + swapped replay-check)")
+        # 4. MuJoCo v2 异型车型碰撞包对比 (wedge-low vs scoop-wide) + 换边对称镜像 + replay-check
+        out4 = tmp_path / "vehicle-pack-run"
+        run_step(
+            [
+                sys.executable, "-X", "utf8", str(script),
+                "--scenario", "scenarios/wushu-ring-2026-mujoco-v2.json",
+                "--us-builtin", "rusher",
+                "--opponents", "guardian",
+                "--seeds", "42",
+                "--duration", "10",
+                "--swap-sides",
+                "--vehicle-pack-us", "wedge-low",
+                "--vehicle-pack-them", "scoop-wide",
+                "--record-on", "all",
+                "--out-dir", str(out4),
+            ],
+            repo,
+        )
+        rep4 = json.loads((out4 / "report.json").read_text(encoding="utf-8"))
+        assert rep4["overall"]["completed"] == 2
+        assert rep4["meta"]["vehiclePackUs"] == "wedge-low"
+        assert rep4["meta"]["vehiclePackThem"] == "scoop-wide"
+        them_pack_match = next(m for m in rep4["matches"] if m["side"] == "them")
+        them_pack_replay = json.loads(Path(them_pack_match["replayPath"]).read_text(encoding="utf-8"))
+        assert them_pack_replay["scenario"]["vehicles"]["them"]["collisionPack"] == "wedge-low"
+        assert them_pack_replay["scenario"]["vehicles"]["us"]["collisionPack"] == "scoop-wide"
+        chk4 = run_step([*cli, "replay-check", them_pack_match["replayPath"]], repo)
+        assert "PASS:" in chk4.stdout
+
+        print("[selftest] PASS: builtin(8/8 + replay-check), external(2/2, 0 faults), realistic+DR+hardware-matrix(4/4, 0 faults) & asymmetric vehicle-pack(2/2 + swap mirror)")
     return 0
 
 

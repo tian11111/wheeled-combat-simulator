@@ -54,7 +54,13 @@ internal static class BatchCommand
         try
         {
             canonicalScenario = BuildCanonicalScenario(settings);
-            using (MatchEngineHost.Create(ProtocolJson.Deserialize<Scenario>(canonicalScenario))) { }
+            var prepared = VehiclePackHost.PrepareScenario(
+                ProtocolJson.Deserialize<Scenario>(canonicalScenario), out var packNotices);
+            foreach (var notice in packNotices)
+            {
+                Console.Error.WriteLine($"batch: notice: {notice}");
+            }
+            using (MatchEngineHost.Create(prepared)) { }
             outPath = PreflightOutputPath(settings.Out);
             replayDir = PreflightReplayDir(settings.ReplayDir);
         }
@@ -274,6 +280,7 @@ internal static class BatchCommand
             scenario = scenario with { Field = scenario.Field with { MatchDuration = duration } };
         }
         scenario = Program.ApplyBuiltinOverrides(scenario, settings.BuiltinUs, settings.BuiltinThem);
+        scenario = Program.ApplyVehiclePackOverrides(scenario, settings.VehiclePackUs, settings.VehiclePackThem);
         scenario = settings.Perception.ApplyPerceptionOverrides(scenario);
         var errors = scenario.Validate().ToList();
         if (errors.Count > 0)
@@ -416,6 +423,10 @@ internal static class BatchCommand
 
         public string? BuiltinThem { get; init; }
 
+        public string? VehiclePackUs { get; init; }
+
+        public string? VehiclePackThem { get; init; }
+
         public PerceptionCliOptions Perception { get; init; } = new();
 
         public DomainRandomizationConfig? ResolvedDrConfig { get; init; }
@@ -435,6 +446,7 @@ internal static class BatchCommand
     [
         "--seed", "--seeds", "--scenario", "--duration", "--controller-us",
         "--controller-them", "--builtin-us", "--builtin-them",
+        "--vehicle-pack-us", "--vehicle-pack-them",
         "--obs-mode-us", "--obs-mode-them",
         "--camera-us", "--camera-them",
         "--odom-us", "--odom-them",
@@ -584,6 +596,8 @@ internal static class BatchCommand
             ControllerThem = controllerThem,
             BuiltinUs = builtinUs,
             BuiltinThem = builtinThem,
+            VehiclePackUs = values.GetValueOrDefault("--vehicle-pack-us"),
+            VehiclePackThem = values.GetValueOrDefault("--vehicle-pack-them"),
             Perception = perception,
             ResolvedDrConfig = resolvedDr,
             TimeoutMs = timeoutMs,
@@ -645,6 +659,8 @@ internal static class BatchCommand
               --builtin-us/--builtin-them <id>
                                          覆盖内置策略档位 (builtin|mbri|aggressor|rusher|guardian),
                                          不得与同角色 --controller-* 混用
+              --vehicle-pack-us/--vehicle-pack-them <id|dir>
+                                         分角色挂载车型 3D 碰撞包 (vehicles/<id>/ 或目录路径)
               --controller-us/--controller-them <cmd>
                                          外部策略进程命令 (JSONL stdio); 每场独立启动/回收,
                                          缺省角色使用内置 FSM

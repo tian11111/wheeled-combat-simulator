@@ -1,0 +1,134 @@
+{
+  "schema": "vehicle-pack-v1",
+  "id": "scoop-wide",
+  "name": "大弧面凹铲宽护围重推车",
+  "description": "工程对照模型: 多片凹弧铲槽 + 加宽双侧护板 (结构参考 2027 第三版铲2型, 非实车标定)",
+  "source": "procedural-reference",
+  "hulls": [
+    {
+      "name": "chassis",
+      "file": "hull_chassis.stl",
+      "massFraction": 0.56,
+      "role": "chassis"
+    },
+    {
+      "name": "scoop_lip",
+      "file": "hull_scoop_lip.stl",
+      "massFraction": 0.1,
+      "role": "shovel",
+      "friction": [
+        0.35,
+        0.008,
+        0.002
+      ]
+    },
+    {
+      "name": "scoop_curve",
+      "file": "hull_scoop_curve.stl",
+      "massFraction": 0.1,
+      "role": "shovel",
+      "friction": [
+        0.35,
+        0.008,
+        0.002
+      ]
+    },
+    {
+      "name": "scoop_upper",
+      "file": "hull_scoop_upper.stl",
+      "massFraction": 0.08,
+      "role": "shovel",
+      "friction": [
+        0.35,
+        0.008,
+        0.002
+      ]
+    },
+    {
+      "name": "guard_left",
+      "file": "hull_guard_left.stl",
+      "massFraction": 0.08,
+      "role": "shovel",
+      "friction": [
+        0.35,
+        0.008,
+        0.002
+      ]
+    },
+    {
+      "name": "guard_right",
+      "file": "hull_guard_right.stl",
+      "massFraction": 0.08,
+      "role": "shovel",
+      "friction": [
+        0.35,
+        0.008,
+        0.002
+      ]
+    }
+  ],
+  "wheels": [
+    {
+      "name": "front_left",
+      "x": 0.076,
+      "y": 0.122,
+      "z": 0.0,
+      "radius": 0.034,
+      "halfWidth": 0.015,
+      "mass": 0.035
+    },
+    {
+      "name": "front_right",
+      "x": 0.076,
+      "y": -0.122,
+      "z": 0.0,
+      "radius": 0.034,
+      "halfWidth": 0.015,
+      "mass": 0.035
+    },
+    {
+      "name": "rear_left",
+      "x": -0.078,
+      "y": 0.122,
+      "z": 0.0,
+      "radius": 0.034,
+      "halfWidth": 0.015,
+      "mass": 0.035
+    },
+    {
+      "name": "rear_right",
+      "x": -0.078,
+      "y": -0.122,
+      "z": 0.0,
+      "radius": 0.034,
+      "halfWidth": 0.015,
+      "mass": 0.035
+    }
+  ],
+  "ballast": {
+    "x": -0.01,
+    "y": 0.0,
+    "z": -0.01,
+    "halfSize": [
+      0.065,
+      0.08,
+      0.004
+    ],
+    "mass": 1.1
+  },
+  "footprint2d": {
+    "length": 0.202,
+    "width": 0.204,
+    "height": 0.094,
+    "frontExtent": 0.172,
+    "rearExtent": 0.12,
+    "sideExtent": 0.137,
+    "collisionRadius": 0.175915,
+    "shovelLength": 0.071,
+    "shovelWidth": 0.236,
+    "shovelHeight": 0.005,
+    "wheelBase": 0.154,
+    "trackWidth": 0.244
+  },
+  "defaultMass": 4.2
+}

@@ -60,6 +60,8 @@ public static class Program
         public string? ControllerThem { get; init; }
         public string? BuiltinUs { get; init; }
         public string? BuiltinThem { get; init; }
+        public string? VehiclePackUs { get; init; }
+        public string? VehiclePackThem { get; init; }
         public PerceptionCliOptions Perception { get; init; } = new();
         public double TimeoutMs { get; init; } = 100;
         public bool Events { get; init; }
@@ -89,6 +91,7 @@ public static class Program
                 scenario = scenario with { Field = scenario.Field with { MatchDuration = duration } };
             }
             scenario = ApplyBuiltinOverrides(scenario, BuiltinUs, BuiltinThem);
+            scenario = ApplyVehiclePackOverrides(scenario, VehiclePackUs, VehiclePackThem);
             scenario = Perception.ApplyPerceptionOverrides(scenario);
             return scenario with { Seed = seed };
         }
@@ -167,6 +170,8 @@ public static class Program
             ControllerThem = Get("--controller-them"),
             BuiltinUs = Get("--builtin-us"),
             BuiltinThem = Get("--builtin-them"),
+            VehiclePackUs = Get("--vehicle-pack-us"),
+            VehiclePackThem = Get("--vehicle-pack-them"),
             Perception = PerceptionCliOptions.FromLookup(Get),
             TimeoutMs = double.TryParse(Get("--timeout-ms"), out var timeout) ? timeout : 100,
             Events = args.Contains("--events"),
@@ -247,6 +252,43 @@ public static class Program
         return scenario with { Vehicles = vehicles };
     }
 
+    /// <summary>把 CLI 的 --vehicle-pack-us / --vehicle-pack-them 覆写进场景 vehicles[].collisionPack。</summary>
+    internal static Scenario ApplyVehiclePackOverrides(Scenario scenario, string? packUs, string? packThem)
+    {
+        if (packUs is null && packThem is null)
+        {
+            return scenario;
+        }
+        var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal);
+        foreach (var (role, value) in new[] { (RoleNames.Us, packUs), (RoleNames.Them, packThem) })
+        {
+            if (value is null)
+            {
+                continue;
+            }
+            var profile = vehicles.TryGetValue(role, out var existing) && existing is not null
+                ? existing
+                : new VehicleProfile();
+            vehicles[role] = profile with { CollisionPack = value.Trim() };
+        }
+        return scenario with { Vehicles = vehicles };
+    }
+
+    /// <summary>预检并准备碰撞包(失败返回错误信息; Legacy 2D 提示通过 notices 返回)。</summary>
+    internal static string? ValidateVehiclePackOverrides(Scenario scenario, out IReadOnlyList<string> notices)
+    {
+        notices = [];
+        try
+        {
+            _ = VehiclePackHost.PrepareScenario(scenario, out notices);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+        {
+            return ex.Message;
+        }
+    }
+
     // ---------- match ----------
 
     private static void PrintResult(MatchRunner.MatchRunResult result)
@@ -281,6 +323,22 @@ public static class Program
         {
             Console.Error.WriteLine(perceptionErr);
             return 2;
+        }
+        var preflightScenario = options.BuildScenario(options.Seeds[0]);
+        var preflightErrors = preflightScenario.Validate().ToList();
+        if (preflightErrors.Count > 0)
+        {
+            Console.Error.WriteLine($"invalid scenario overrides: {string.Join(" ", preflightErrors)}");
+            return 2;
+        }
+        if (ValidateVehiclePackOverrides(preflightScenario, out var packNotices) is { } packErr)
+        {
+            Console.Error.WriteLine(packErr);
+            return 2;
+        }
+        foreach (var notice in packNotices)
+        {
+            Console.Error.WriteLine($"notice: {notice}");
         }
         var results = new List<MatchRunner.MatchRunResult>();
         for (var idx = 0; idx < options.Seeds.Count; idx++)
@@ -341,6 +399,21 @@ public static class Program
         }
 
         var (scenario, drSummary) = options.BuildScenarioWithDr(options.Seeds[0], 0, drConfig);
+        var scenarioErrors = scenario.Validate().ToList();
+        if (scenarioErrors.Count > 0)
+        {
+            Console.Error.WriteLine($"invalid scenario overrides: {string.Join(" ", scenarioErrors)}");
+            return 2;
+        }
+        if (ValidateVehiclePackOverrides(scenario, out var packNotices) is { } packErr)
+        {
+            Console.Error.WriteLine(packErr);
+            return 2;
+        }
+        foreach (var notice in packNotices)
+        {
+            Console.Error.WriteLine($"notice: {notice}");
+        }
         var result = MatchRunner.Run(scenario, options.RunnerOptions(domainRandomization: drSummary));
         var file = new ReplayFile
         {
@@ -468,6 +541,7 @@ public static class Program
             用法:
               dotnet run --project src/Sim.Cli -- match [--seed 42|--seeds 1,2,3] [--scenario <path>]
                          [--duration 120] [--builtin-us <id>] [--builtin-them <id>]
+                         [--vehicle-pack-us <id|dir>] [--vehicle-pack-them <id|dir>]
                          [--controller-us <cmd>] [--controller-them <cmd>]
                          [--obs-mode-us privileged|realistic] [--obs-mode-them privileged|realistic]
                          [--camera-us off|mbri_yolo8|fast_cam15|ideal_pinhole] [--camera-them <preset>]
@@ -476,6 +550,7 @@ public static class Program
                          [--timeout-ms 100] [--events] [--stats] [--start-at score_block]
               dotnet run --project src/Sim.Cli -- batch [--seed 42|--seeds 1,2,3] [--scenario <path>]
                          [--duration 120] [--builtin-us <id>] [--builtin-them <id>]
+                         [--vehicle-pack-us <id|dir>] [--vehicle-pack-them <id|dir>]
                          [--controller-us <cmd>] [--controller-them <cmd>]
                          [--obs-mode-us/them ...] [--camera-us/them ...] [--odom-us/them ...]
                          [--dr off|mild|heavy | --dr-config <json>]
@@ -483,6 +558,7 @@ public static class Program
                          [--record-on <loss|fault|drop|all>] [--replay-dir <dir>]
               dotnet run --project src/Sim.Cli -- replay-record --seed 42 --out replays/seed-42.json
                          [--scenario <path>] [--builtin-us <id>] [--builtin-them <id>]
+                         [--vehicle-pack-us <id|dir>] [--vehicle-pack-them <id|dir>]
                          [--controller-us <cmd>] [--controller-them <cmd>]
                          [--obs-mode-us/them ...] [--camera-us/them ...] [--odom-us/them ...]
                          [--dr off|mild|heavy | --dr-config <json>] [--events]

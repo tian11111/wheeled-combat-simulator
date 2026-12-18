@@ -28,10 +28,13 @@ python -X utf8 tools/gauntlet/run_gauntlet.py \
   --hardware-matrix "mbri8:camera=mbri_yolo8,odom=none;cam15_imu:camera=fast_cam15,odom=wheel_odom_imu;ideal:camera=ideal_pinhole,odom=none" \
   --out-dir tmp/gauntlet-hw-compare
 
-# 3. 压测 MuJoCo v2 场景下的策略抗扰能力
+# 3. 压测 MuJoCo v2 场景下的策略抗扰与异型车对攻（--swap-sides 自动镜像双方车型包）
 python -X utf8 tools/gauntlet/run_gauntlet.py \
   --us-cmd "python -X utf8 controllers/realistic_example_controller.py" \
   --scenario scenarios/wushu-ring-2026-mujoco-v2.json \
+  --vehicle-pack-us wedge-low \
+  --vehicle-pack-them scoop-wide \
+  --swap-sides \
   --seeds 42,7 \
   --obs-mode-us realistic \
   --camera-us mbri_yolo8 \
@@ -52,6 +55,8 @@ python -X utf8 tools/gauntlet/run_gauntlet.py \
 | `--obs-mode-us <mode>` | 受测方观测模式：`privileged` 或 `realistic`（严格剥离全局真值） |
 | `--camera-us <preset>` | 受测方模拟车载相机：`off` / `mbri_yolo8` / `fast_cam15` / `ideal_pinhole` |
 | `--odom-us <mode>` | 受测方相对里程计/IMU：`none` / `wheel_odom` / `wheel_odom_imu` |
+| `--vehicle-pack-us <id\|dir>` | 我方车型 3D 碰撞包（内置 ID 或目录路径；`--swap-sides` 时自动镜像到 `them` 侧） |
+| `--vehicle-pack-them <id\|dir>` | 对手车型 3D 碰撞包（内置 ID 或目录路径；`--swap-sides` 时自动镜像到 `us` 侧） |
 | `--dr <preset>` / `--dr-config <json>` | 确定性领域随机化：`off`/`mild`/`heavy` 或自定义区间 JSON（二选一） |
 | `--hardware-matrix <spec>` | 多组硬件配置对比（分号分隔，如 `a:camera=mbri_yolo8,odom=none;b:camera=fast_cam15,odom=wheel_odom_imu`），报告输出横向对比总表 |
 | `--record-on <triggers>` | 命中条件自动保存标准 `sim-replay-v1` 回放（`loss,fault,drop,all`） |

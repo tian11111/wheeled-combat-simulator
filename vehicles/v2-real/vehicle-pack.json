@@ -1,0 +1,85 @@
+{
+  "schema": "vehicle-pack-v1",
+  "id": "v2-real",
+  "name": "2026 真车 v2 对照包",
+  "description": "与内置 MuJoCo v2 几何等价: 底盘凸体 + 后铲 + 实测四轮 (装配.glb 提取)",
+  "source": "assembly.glb (tools/mesh/extract_vehicle_mesh.py)",
+  "hulls": [
+    {
+      "name": "chassis",
+      "file": "hull_chassis.stl",
+      "massFraction": 0.994,
+      "role": "chassis"
+    },
+    {
+      "name": "rear_shovel",
+      "file": "hull_rear_shovel.stl",
+      "massFraction": 0.006,
+      "role": "shovel"
+    }
+  ],
+  "wheels": [
+    {
+      "name": "front_left",
+      "x": 0.073,
+      "y": 0.11635,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    },
+    {
+      "name": "front_right",
+      "x": 0.073,
+      "y": -0.11265,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    },
+    {
+      "name": "rear_left",
+      "x": -0.077,
+      "y": 0.11635,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    },
+    {
+      "name": "rear_right",
+      "x": -0.077,
+      "y": -0.11265,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    }
+  ],
+  "ballast": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": -0.0008,
+    "halfSize": [
+      0.06,
+      0.08,
+      0.0015
+    ],
+    "mass": 0.9
+  },
+  "footprint2d": {
+    "length": 0.2,
+    "width": 0.24,
+    "height": 0.034,
+    "frontExtent": 0.103,
+    "rearExtent": 0.16949,
+    "sideExtent": 0.12185,
+    "collisionRadius": 0.16,
+    "shovelLength": 0.003,
+    "shovelWidth": 0.19,
+    "shovelHeight": 0.02,
+    "wheelBase": 0.15,
+    "trackWidth": 0.229
+  },
+  "defaultMass": 3.5
+}

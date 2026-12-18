@@ -1,0 +1,102 @@
+{
+  "schema": "vehicle-pack-v1",
+  "id": "wedge-low",
+  "name": "低矮斜楔前铲对照车",
+  "description": "工程对照模型: 贴地低摩擦斜楔前铲 + 紧凑低重心底盘 + 侧裙板 (非实车标定)",
+  "source": "procedural-reference",
+  "hulls": [
+    {
+      "name": "chassis",
+      "file": "hull_chassis.stl",
+      "massFraction": 0.62,
+      "role": "chassis"
+    },
+    {
+      "name": "wedge",
+      "file": "hull_wedge.stl",
+      "massFraction": 0.24,
+      "role": "shovel",
+      "friction": [
+        0.25,
+        0.005,
+        0.001
+      ]
+    },
+    {
+      "name": "skirt_left",
+      "file": "hull_skirt_left.stl",
+      "massFraction": 0.07,
+      "role": "chassis"
+    },
+    {
+      "name": "skirt_right",
+      "file": "hull_skirt_right.stl",
+      "massFraction": 0.07,
+      "role": "chassis"
+    }
+  ],
+  "wheels": [
+    {
+      "name": "front_left",
+      "x": 0.072,
+      "y": 0.114,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    },
+    {
+      "name": "front_right",
+      "x": 0.072,
+      "y": -0.114,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    },
+    {
+      "name": "rear_left",
+      "x": -0.074,
+      "y": 0.114,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    },
+    {
+      "name": "rear_right",
+      "x": -0.074,
+      "y": -0.114,
+      "z": 0.0,
+      "radius": 0.0325,
+      "halfWidth": 0.0145,
+      "mass": 0.03
+    }
+  ],
+  "ballast": {
+    "x": 0.01,
+    "y": 0.0,
+    "z": -0.012,
+    "halfSize": [
+      0.06,
+      0.07,
+      0.004
+    ],
+    "mass": 1.0
+  },
+  "footprint2d": {
+    "length": 0.19,
+    "width": 0.244,
+    "height": 0.07,
+    "frontExtent": 0.168,
+    "rearExtent": 0.1065,
+    "sideExtent": 0.1285,
+    "collisionRadius": 0.169208,
+    "shovelLength": 0.073,
+    "shovelWidth": 0.194,
+    "shovelHeight": 0.003,
+    "wheelBase": 0.146,
+    "trackWidth": 0.228
+  },
+  "defaultMass": 3.5
+}

@@ -42,6 +42,11 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     private readonly MotorDriveOptions _motorOptions;
     private readonly WheelContactOptions _wheelContact;
     private readonly bool _isV2;
+    private static readonly HashSet<int> EmptyGeomSet = [];
+    // 按角色生成元数据(默认路径与碰撞包路径共用): 车体 geom 名、出生/复位高度、电机参数。
+    private readonly GeneratedRoleMeta _usMeta;
+    private readonly GeneratedRoleMeta _themMeta;
+    private readonly bool _hasAnyCollisionPack;
     // 倾覆判定的阈值: 车体 up 轴与世界 Z 的点积。0.5 = 倾角 60°; 实测正常行驶
     // |roll|<20°、撞坡瞬态 |pitch|<=37°, 而翻覆态点积约 -1, 两侧余量都很大。
     internal const double FlippedUprightThreshold = 0.5;
@@ -66,8 +71,12 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         _wheelContact = wheelContact;
         _isV2 = MujocoModel.IsV2(context);
         Validate(context);
-        var (xml, assets, hash) = MujocoModel.Generate(context,
-            _isV2 ? MujocoMeshAssets.Load() : Array.Empty<MujocoMeshAsset>(), wheelContact);
+        var generated = MujocoModel.GenerateDetailed(context,
+            _isV2 ? MujocoMeshAssets.Load() : null, wheelContact);
+        _usMeta = generated.Us;
+        _themMeta = generated.Them;
+        _hasAnyCollisionPack = generated.HasAnyCollisionPack;
+        var (xml, assets, hash) = (generated.Xml, generated.Assets, generated.Sha256);
         ModelSha256 = hash;
         _ownsModel = true;
         try
@@ -93,7 +102,7 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     /// <summary>训练专用: 复用会话持有的已编译 mjModel(本 backend 不拥有模型,
     /// Dispose 只释放 mjData)。每集独立 mjData, 模型由训练 factory 统一释放。</summary>
     internal MujocoPhysicsBackend(PhysicsBackendContext context, IntPtr externalModel,
-        string modelSha256,
+        GeneratedModel generated,
         double inPlaceTurnCompensation = DefaultInPlaceTurnCompensation,
         MotorDriveOptions motorOptions = default,
         WheelContactOptions wheelContact = default)
@@ -103,8 +112,11 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         _motorOptions = motorOptions;
         _wheelContact = wheelContact;
         _isV2 = MujocoModel.IsV2(context);
+        _usMeta = generated.Us;
+        _themMeta = generated.Them;
+        _hasAnyCollisionPack = generated.HasAnyCollisionPack;
         Validate(context);
-        ModelSha256 = modelSha256;
+        ModelSha256 = generated.Sha256;
         _ownsModel = false;
         try
         {
@@ -153,8 +165,9 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         SetControls(_context.Them, 4, controls);
         MujocoNative.WriteCtrl(_model, _data, controls);
         var robotsTouched = false;
-        var lateralSlide = _wheelContact.ResolvedLateralSlide(_isV2);
-        var (_, longSlide, _, _) = _wheelContact.Resolved(_isV2);
+        var anyAnisotropic = _usMeta.UseAnisotropicWheelContact || _themMeta.UseAnisotropicWheelContact;
+        var lateralSlide = _wheelContact.ResolvedLateralSlide(anyAnisotropic);
+        var (_, longSlide, _, _) = _wheelContact.Resolved(anyAnisotropic);
         // 子步数 × 子步长 = 一个裁判 tick(MujocoModel.SubstepsPerTick=25, 0.002 s/步,
         // MujocoTimebaseTests 钉住 25×0.002 == 0.05)。09-29 曾出现 SubstepsPerTick
         // 未随 MjcTimestep 同步、每 tick 只积分 0.02 s 的慢动作回归。
@@ -202,7 +215,10 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         ForwardVector(qpos, 0, out var usFx, out var usFy, out var usFz);
         ForwardVector(qpos, 11, out var themFx, out var themFy, out var themFz);
         var aligned = MujocoContacts.AlignAnisotropicWheelContacts(
-            _data, _usWheelGeoms, _themWheelGeoms, _drivableGeoms,
+            _data,
+            _usMeta.UseAnisotropicWheelContact ? _usWheelGeoms : EmptyGeomSet,
+            _themMeta.UseAnisotropicWheelContact ? _themWheelGeoms : EmptyGeomSet,
+            _drivableGeoms,
             usFx, usFy, usFz, themFx, themFy, themFz,
             longFriction, latFriction);
         if (aligned > 0)
@@ -261,11 +277,12 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         // duty×ω_noload、ω=0 起步扭矩 = duty×τ_stall(kv=τ_stall/ω_noload 的数学等价,
         // 见 MujocoModel 电机常量推导)。负 duty 即反向驱动。
         var maxSpeed = robot.Vehicle.MaxSpeed;
+        var noLoadSpeed = (robot.IsUs ? _usMeta : _themMeta).NoLoadSpeed;
         var dutyLeft = Math.Clamp((cmdV - cmdW * halfTrack) / maxSpeed, -1.0, 1.0);
         var dutyRight = Math.Clamp((cmdV + cmdW * halfTrack) / maxSpeed, -1.0, 1.0);
         // 电池压降默认禁用(VoltageScale 恒 1, 逐位无影响); 启用需实测标定, 见 MotorDriveOptions。
-        controls[offset] = dutyLeft * MujocoModel.MjcNoLoadSpeed * _motorOptions.VoltageScale(dutyLeft);
-        controls[offset + 1] = dutyRight * MujocoModel.MjcNoLoadSpeed * _motorOptions.VoltageScale(dutyRight);
+        controls[offset] = dutyLeft * noLoadSpeed * _motorOptions.VoltageScale(dutyLeft);
+        controls[offset + 1] = dutyRight * noLoadSpeed * _motorOptions.VoltageScale(dutyRight);
         controls[offset + 2] = controls[offset];
         controls[offset + 3] = controls[offset + 1];
     }
@@ -418,8 +435,11 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         var normal = new double[3];
         var geomId = new int[1];
         var selfGeoms = query.Robot.IsUs ? _usGeoms : _themGeoms;
+        var maxSelfHits = _hasAnyCollisionPack
+            ? Math.Max(MaxSelfHits, Math.Max(_usMeta.BodyGeomNames.Count, _themMeta.BodyGeomNames.Count) + 4)
+            : MaxSelfHits;
         var advance = 0.0;
-        for (var attempt = 0; attempt <= MaxSelfHits; attempt++)
+        for (var attempt = 0; attempt <= maxSelfHits; attempt++)
         {
             var pnt = new[]
             {
@@ -564,7 +584,7 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         qpos[p] = robot.X;
         qpos[p + 1] = robot.Y;
         qpos[p + 2] = _context.Field.StageHeightAt(robot.X, robot.Y)
-            + MujocoModel.RadiusFor(_context) + MujocoModel.ResetAxleOffset(_context);
+            + (robot.IsUs ? _usMeta : _themMeta).ResetHeightAboveGround;
         qpos[p + 3] = Math.Cos(robot.Th / 2);
         qpos[p + 4] = 0;
         qpos[p + 5] = 0;
@@ -618,7 +638,7 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
             r.Vx = qvel[v];
             r.Vy = qvel[v + 1];
             r.Omega = qvel[v + 5];
-            r.ZG = pose.Z - MujocoModel.RadiusFor(_context) - MujocoModel.ResetAxleOffset(_context);
+            r.ZG = pose.Z - (r.IsUs ? _usMeta : _themMeta).ResetHeightAboveGround;
             r.Roll = Math.Atan2(2 * (pose.Qw * pose.Qx + pose.Qy * pose.Qz),
                 1 - 2 * (pose.Qx * pose.Qx + pose.Qy * pose.Qy));
             r.Pitch = Math.Asin(Math.Clamp(2 * (pose.Qw * pose.Qy - pose.Qz * pose.Qx), -1, 1));
@@ -672,17 +692,14 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
 
     private void RegisterGeoms()
     {
-        // v2 的车体是两个 mesh geom(chassis + rear_shovel), 轮 geom 名两版一致。
-        var bodyGeoms = _isV2
-            ? new[] { "robot_chassis_{0}", "robot_shovel_{0}" }
-            : ["robot_body_{0}", "robot_shovel_{0}"];
-        foreach (var (role, target, wheels) in new[]
+        // 车体 geom 名来自生成器元数据: v1 = body+shovel, v2 = chassis+shovel, 碰撞包 = 多凸块; 轮 geom 名一致。
+        foreach (var (role, meta, target, wheels) in new[]
         {
-            (RoleNames.Us, _usGeoms, _usWheelGeoms),
-            (RoleNames.Them, _themGeoms, _themWheelGeoms),
+            (RoleNames.Us, _usMeta, _usGeoms, _usWheelGeoms),
+            (RoleNames.Them, _themMeta, _themGeoms, _themWheelGeoms),
         })
         {
-            foreach (var template in bodyGeoms) target.Add(GeomId(string.Format(template, role)));
+            foreach (var geomName in meta.BodyGeomNames) target.Add(GeomId(geomName));
             foreach (var axle in new[] { "front", "rear" })
             foreach (var side in new[] { "left", "right" })
             {
