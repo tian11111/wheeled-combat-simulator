@@ -1,6 +1,0 @@
-{"file": ".trellis/spec/sim/index.md", "reason": "Core simulation architecture, determinism invariants, and contract directory"}
-{"file": ".trellis/spec/sim/vision-replay-contract.md", "reason": "Authoritative VisionStreamFrame vocabulary and no-truth-leakage discipline"}
-{"file": ".trellis/spec/sim/mujoco-domain-calibration-contract.md", "reason": "MuJoCo v1/v2 model hash invariants and fidelity honesty rules"}
-{"file": ".trellis/spec/backend/batch-simulation.md", "reason": "Batch execution, isolation, and recording conventions"}
-{"file": ".trellis/spec/frontend/settings-ui.md", "reason": "Godot F10 settings panel conventions and validation template alignment"}
-{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer DTO changes spanning Sim.Protocol -> Sim.Core -> Sim.Mujoco -> Sim.Cli -> Godot"}

@@ -1,5 +1,0 @@
-{"file": ".trellis/spec/sim/index.md", "reason": "Verify determinism, wire compatibility, and zero regression on baseline replays"}
-{"file": ".trellis/spec/sim/vision-replay-contract.md", "reason": "Verify simulated camera field alignment and non-privileged isolation"}
-{"file": ".trellis/spec/sim/mujoco-domain-calibration-contract.md", "reason": "Verify V1/V2 default SHA-256 invariance and fidelity.json non-promotion"}
-{"file": ".trellis/spec/frontend/settings-ui.md", "reason": "Verify F10 UI layout, validation text coverage, and 720p visual cleanliness"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify exit codes, error handling, and xUnit [Collection(\"cli-console\")] isolation"}

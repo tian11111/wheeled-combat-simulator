@@ -61,7 +61,8 @@ tools/sensitivity/report/variants/
 # Local desktop appearance preference (machine-specific absolute paths)
 godot/robot-models.json
 
-# AI 助手/平台本地工具(不入库)
+# AI 助手/开发过程文档与平台本地工具(不入库，仅留本地)
+/.trellis/
 /.codex/
 /.agents/
 /.learnings/
