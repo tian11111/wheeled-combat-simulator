@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 42
-- **Last Active**: 2026-12-17
+- **Total Sessions**: 43
+- **Last Active**: 2026-12-18
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1848 | Active |
+| `journal-1.md` | ~1869 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 43 | 2026-12-18 | Pack 3: Non-privileged realistic perception, simulated camera, local odometry/IMU, DR and F3 frustum visualization | `9de2a11` | `fix/baseline-p0-and-oracle-metrics` |
 | 42 | 2026-12-17 | Pack 2: MuJoCo v2 anisotropic friction, 3-tier sparring, gauntlet and fast replay | `ac208e3` | `fix/baseline-p0-and-oracle-metrics` |
 | 41 | 2026-12-17 | 桌面端 UI 视觉与交互统一升级 | `989bdf2` | `fix/baseline-p0-and-oracle-metrics` |
 | 40 | 2026-10-23 | Blocker裁决落地: CoreVersion 1.0.8 升阶 | `8c16b39` | `fix/baseline-p0-and-oracle-metrics` |

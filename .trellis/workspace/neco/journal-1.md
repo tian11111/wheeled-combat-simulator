@@ -1846,3 +1846,24 @@ Completed Pack 2 (MuJoCo v2 split-step anisotropic wheel friction & 0-12 blocks,
 ### Status
 
 [OK] **Completed**
+
+
+## Session 43: Pack 3: Non-privileged realistic perception, simulated camera, local odometry/IMU, DR and F3 frustum visualization
+
+**Date**: 2026-12-18
+**Task**: Pack 3: Non-privileged realistic perception, simulated camera, local odometry/IMU, DR and F3 frustum visualization
+**Branch**: `fix/baseline-p0-and-oracle-metrics`
+
+### Summary
+
+Completed Pack 3 (per-role realistic observation stripping, VisionStreamFrame-aligned deterministic simulated camera with 2D occlusion & latency, relative wheel_odom/IMU, deterministic Scenario-derived DR with TurnBias & MuJoCo friction replay-hash closure, pure-perception reference controller, Gauntlet --hardware-matrix, Godot F10 perception/DR settings & F3 3D frustum/detection overlay); verified 944/944 Sim.Tests, 0-warning Godot build, 5 headless smokes, Gauntlet selftest and real GPU 720p captures.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9de2a11` | (see git log) |
+
+### Status
+
+[OK] **Completed**
