@@ -14,10 +14,25 @@ namespace Sim.GodotShell;
 public partial class RealMatchReviewPanel : Control
 {
     private PanelContainer _dialog = null!;
+    private PanelContainer _waveformDock = null!;
+    private VBoxContainer _waveformBody = null!;
+    private HBoxContainer _waveformGroupBar = null!;
+    private HBoxContainer _waveformChannelBar = null!;
+    private Label _waveformTimeLabel = null!;
+    private Button _waveformScaleBtn = null!, _waveformCollapseBtn = null!;
+    private SyncedWaveformPlot _waveformPlot = null!;
+    private readonly Dictionary<string, Button> _waveformChannelButtons = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Color> _waveformChannelColors = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _activeWaveformChannels = new(StringComparer.Ordinal);
+    private RealMatchWaveformDataset? _waveformDataset;
+    private WaveformScaleMode _waveformScaleMode = WaveformScaleMode.NormalizedPerChannel;
+    private bool _waveformCollapsed;
     private Label _status = null!, _step = null!, _stats = null!, _referenceDetail = null!;
     private TextEdit _details = null!, _log = null!;
     private HSlider _timeline = null!;
     private Button _play = null!;
+    private Button _prevStateBtn = null!, _nextStateBtn = null!, _prevAlertBtn = null!, _nextAlertBtn = null!;
+    private Button _showTrailBtn = null!, _showFutureBtn = null!, _showMarkersBtn = null!;
     private Button _recordTabBtn = null!, _sampleTabBtn = null!;
     private TabContainer _tabs = null!;
     private LineEdit _name = null!, _start = null!, _end = null!, _x = null!, _y = null!, _heading = null!;
@@ -33,7 +48,12 @@ public partial class RealMatchReviewPanel : Control
     private ReviewSeries? _series;
     private readonly List<ReviewReference> _references = [];
     private readonly List<int> _steps = [];
+    private RealMatchKeyEvents _keyEvents = new([], []);
     private IReadOnlyList<ReviewPose> _poses = [];
+    private bool _showTrajectory = true;
+    private bool _showFuturePreview = true;
+    private bool _showEventMarkers = true;
+    private bool _trajectoryDirty = true;
     private int _index;
     private bool _sync, _playing;
     private double _elapsed;
@@ -67,6 +87,7 @@ public partial class RealMatchReviewPanel : Control
         _map.PlatformMinY = field.Platform.MinY;
         _map.PlatformMaxX = field.Platform.MaxX;
         _map.PlatformMaxY = field.Platform.MaxY;
+        _trajectoryDirty = true;
         UpdatePoses();
         _map.QueueRedraw();
         Visible = true;
@@ -86,6 +107,7 @@ public partial class RealMatchReviewPanel : Control
         _tabs.CurrentTab = clamped;
         UiTheme.StyleButton(_recordTabBtn, UiButtonVariant.ToggleChip, UiTheme.AccentBlue, active: clamped == 0, padX: 10, padY: 5);
         UiTheme.StyleButton(_sampleTabBtn, UiButtonVariant.ToggleChip, UiTheme.AccentBlue, active: clamped == 1, padX: 10, padY: 5);
+        SyncRect();
     }
 
     /// <summary>QA/capture helper: advances to a specific event index (clamped).</summary>
@@ -93,6 +115,21 @@ public partial class RealMatchReviewPanel : Control
     {
         SetPlaying(false);
         SetStep(index);
+    }
+
+    /// <summary>QA/capture helper: collapses or expands the bottom waveform dock.</summary>
+    public void SetWaveformCollapsedForQa(bool collapsed)
+    {
+        _waveformCollapsed = collapsed;
+        ApplyWaveformCollapseState();
+    }
+
+    /// <summary>QA/capture helper: switches waveform Y-axis scaling mode.</summary>
+    public void SetWaveformScaleModeForQa(WaveformScaleMode mode)
+    {
+        _waveformScaleMode = mode;
+        SyncWaveformScaleButton();
+        RefreshWaveformVisuals();
     }
 
     public override void _Process(double delta)
@@ -121,7 +158,15 @@ public partial class RealMatchReviewPanel : Control
     }
 
     public event Action? Closed;
-    private void Close() { SetPlaying(false); Visible = false; Closed?.Invoke(); }
+    private void Close()
+    {
+        SetPlaying(false);
+        _waveformPlot?.CancelScrub();
+        _arena?.ShowRealMatchTrajectory(null);
+        _trajectoryDirty = true;
+        Visible = false;
+        Closed?.Invoke();
+    }
 
     private void SyncRect()
     {
@@ -131,10 +176,25 @@ public partial class RealMatchReviewPanel : Control
         Size = size;
         PivotOffset = Vector2.Zero;
         const float margin = 12f;
-        var w = Math.Min(430f, size.X * 0.42f / Scale.X);
-        var h = Math.Max(220f, size.Y / Scale.Y - margin * 2);
-        _dialog.Position = new Vector2(size.X / Scale.X - w - margin, margin);
+        var viewW = size.X / Scale.X;
+        var viewH = size.Y / Scale.Y;
+        var w = Math.Min(430f, viewW * 0.42f);
+        var h = Math.Max(220f, viewH - margin * 2);
+        _dialog.Position = new Vector2(viewW - w - margin, margin);
         _dialog.Size = new Vector2(w, h);
+
+        if (_waveformDock is not null)
+        {
+            var dockW = viewW - w - margin * 3;
+            var shouldShow = Visible && _tabs.CurrentTab == 0 && _recording is not null && dockW >= 320f;
+            _waveformDock.Visible = shouldShow;
+            if (shouldShow)
+            {
+                var dockH = _waveformCollapsed ? 40f : Math.Min(196f, Math.Max(156f, viewH * 0.275f));
+                _waveformDock.Position = new Vector2(margin, Math.Max(margin, viewH - dockH - margin));
+                _waveformDock.Size = new Vector2(dockW, dockH);
+            }
+        }
     }
 
     private void Build()
@@ -199,9 +259,9 @@ public partial class RealMatchReviewPanel : Control
         var importCard = SectionCard(record, "导入数据", UiTheme.AccentBlue);
         var row = Row(importCard, 6);
         ActionButton(row, "导入记录…", UiButtonVariant.Secondary, UiTheme.AccentBlue,
-            () => Pick("导入实车记录", false, ["*.csv,*.json ; 实车记录"], LoadRecording), new Vector2(0, 30), expand: true);
+            () => Pick("导入小车日志或实车记录", false, ["*.log,*.jsonl,*.ndjson,*.csv,*.json ; 小车日志与实车记录"], LoadRecording), new Vector2(0, 30), expand: true);
         ActionButton(row, "打开独立日志…", UiButtonVariant.Ghost, UiTheme.AccentBlue,
-            () => Pick("打开无时间戳日志", false, ["*.log ; 日志"], LoadLog), new Vector2(0, 30), expand: true);
+            () => Pick("打开无时间戳日志", false, ["*.log,*.txt ; 纯文本日志"], LoadLog), new Vector2(0, 30), expand: true);
 
         var playbackCard = SectionCard(record, "时间轴与单步", UiTheme.AccentBlue);
         row = Row(playbackCard, 6);
@@ -211,6 +271,15 @@ public partial class RealMatchReviewPanel : Control
             () => SetPlaying(!_playing), new Vector2(0, 30), expand: true);
         ActionButton(row, "下一条 ›", UiButtonVariant.Secondary, UiTheme.AccentBlue,
             () => { SetPlaying(false); StepDecision(1); }, new Vector2(0, 30), expand: true);
+        var jumpRow = Row(playbackCard, 4);
+        _prevStateBtn = ActionButton(jumpRow, "‹ 切状态", UiButtonVariant.Ghost, UiTheme.AccentAmber,
+            () => { SetPlaying(false); JumpInList(_keyEvents.StateChangeIndices, -1, "无更早的状态切换事件"); }, new Vector2(0, 26), expand: true);
+        _nextStateBtn = ActionButton(jumpRow, "切状态 ›", UiButtonVariant.Ghost, UiTheme.AccentAmber,
+            () => { SetPlaying(false); JumpInList(_keyEvents.StateChangeIndices, 1, "无后续状态切换事件"); }, new Vector2(0, 26), expand: true);
+        _prevAlertBtn = ActionButton(jumpRow, "‹ 警戒", UiButtonVariant.Ghost, UiTheme.AccentRed,
+            () => { SetPlaying(false); JumpInList(_keyEvents.AlertIndices, -1, "无更早的警戒事件"); }, new Vector2(0, 26), expand: true);
+        _nextAlertBtn = ActionButton(jumpRow, "警戒 ›", UiButtonVariant.Ghost, UiTheme.AccentRed,
+            () => { SetPlaying(false); JumpInList(_keyEvents.AlertIndices, 1, "无后续警戒事件"); }, new Vector2(0, 26), expand: true);
         _step = UiTheme.CreateLabel(playbackCard, "未载入记录", 11, UiTheme.TextPrimary, UiTheme.MonoBold, clipText: false);
         _timeline = new HSlider
         {
@@ -229,15 +298,25 @@ public partial class RealMatchReviewPanel : Control
             UiTheme.MakeSideAccentCardStyle(UiTheme.AccentAmber, UiTheme.SurfaceRaised, UiTheme.RadiusCard, 10, 8));
         record.AddChild(poseCard);
         var poseBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        poseBox.AddThemeConstantOverride("separation", 4);
+        poseBox.AddThemeConstantOverride("separation", 5);
         poseCard.AddChild(poseBox);
-        UiTheme.CreateLabel(poseBox, "3D 场地投影位姿", 11, UiTheme.AccentAmber, UiTheme.SansSemiBold, clipText: false);
+        UiTheme.CreateLabel(poseBox, "3D 场地投影位姿与轨迹", 11, UiTheme.AccentAmber, UiTheme.SansSemiBold, clipText: false);
+        var trailToggleRow = Row(poseBox, 4);
+        _showTrailBtn = ActionButton(trailToggleRow, "3D 轨迹", UiButtonVariant.ToggleChip, UiTheme.AccentBlue,
+            () => ToggleTrailOption(ref _showTrajectory), new Vector2(0, 26), expand: true, active: _showTrajectory);
+        _showFutureBtn = ActionButton(trailToggleRow, "后续预览", UiButtonVariant.ToggleChip, UiTheme.AccentBlue,
+            () => ToggleTrailOption(ref _showFuturePreview), new Vector2(0, 26), expand: true, active: _showFuturePreview);
+        _showMarkersBtn = ActionButton(trailToggleRow, "事件标记", UiButtonVariant.ToggleChip, UiTheme.AccentAmber,
+            () => ToggleTrailOption(ref _showEventMarkers), new Vector2(0, 26), expand: true, active: _showEventMarkers);
+        UiTheme.CreateNoteLabel(poseBox, "图例：蓝/红 已走轨迹 · 虚线 后续预览 · 绿 起点 · 黄 切状态 · 红 警戒", 10, UiTheme.TextMuted);
         _poseStatus = UiTheme.CreateNoteLabel(poseBox, "未记录位姿", 11, UiTheme.TextSecondary);
+        UpdateJumpButtons();
+        SyncTrailToggleStyles();
 
         var detailCard = SectionCard(record, "事件详情（▶ 当前 · [后续] 后续记录）", UiTheme.TextSecondary);
         _details = TextWell(detailCard, 172);
 
-        var logCard = SectionCard(record, "独立日志（无可靠时间戳，不与记录同步）", UiTheme.TextSecondary);
+        var logCard = SectionCard(record, "原始日志文本（.log 导入自动同步显示；独立日志不对齐时间轴）", UiTheme.TextSecondary);
         _log = TextWell(logCard, 112);
 
         // ---------- 页 2: 采样与参考点 ----------
@@ -286,7 +365,82 @@ public partial class RealMatchReviewPanel : Control
         _picker = new FileDialog { Access = FileDialog.AccessEnum.Filesystem, UseNativeDialog = true };
         AddChild(_picker);
         _picker.FileSelected += path => _selected?.Invoke(path);
+        BuildWaveformDock();
         SelectSubTab(0);
+    }
+
+    private void BuildWaveformDock()
+    {
+        _waveformDock = new PanelContainer
+        {
+            Name = "RealMatchWaveformDock",
+            MouseFilter = MouseFilterEnum.Stop,
+            Visible = false,
+        };
+        _waveformDock.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeCardStyle(UiTheme.SurfaceModal, UiTheme.AccentBlue, UiTheme.RadiusCard, 10, 7, shadowSize: 12));
+        AddChild(_waveformDock);
+
+        var root = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        root.AddThemeConstantOverride("separation", 5);
+        _waveformDock.AddChild(root);
+
+        var topBar = Row(root, 6);
+        UiTheme.CreateLabel(topBar, "多通道波形", 11, UiTheme.AccentBlue, UiTheme.SansSemiBold, expandX: false, clipText: false);
+        _waveformTimeLabel = UiTheme.CreateLabel(topBar, "t = 0.000 s", 11, UiTheme.TextPrimary, UiTheme.MonoBold, expandX: false, clipText: false);
+        _waveformScaleBtn = ActionButton(topBar, "纵轴: 独立归一化", UiButtonVariant.ToggleChip, UiTheme.AccentBlue,
+            ToggleWaveformScaleMode, new Vector2(0, 24), active: true);
+        _waveformScaleBtn.AddThemeFontSizeOverride("font_size", 11);
+        _waveformScaleBtn.TooltipText = "在“独立归一化 (0–100%，异量纲同屏)”与“共享原值纵轴（同量纲比幅值）”间切换";
+
+        topBar.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore });
+
+        _waveformGroupBar = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _waveformGroupBar.AddThemeConstantOverride("separation", 4);
+        topBar.AddChild(_waveformGroupBar);
+
+        _waveformCollapseBtn = ActionButton(topBar, "收起 ▾", UiButtonVariant.Ghost, UiTheme.TextSecondary,
+            () => { _waveformCollapsed = !_waveformCollapsed; ApplyWaveformCollapseState(); }, new Vector2(62, 24));
+        _waveformCollapseBtn.AddThemeFontSizeOverride("font_size", 11);
+
+        _waveformBody = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _waveformBody.AddThemeConstantOverride("separation", 4);
+        root.AddChild(_waveformBody);
+
+        var chipScroll = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            CustomMinimumSize = new Vector2(0, 26),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        _waveformBody.AddChild(chipScroll);
+
+        _waveformChannelBar = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _waveformChannelBar.AddThemeConstantOverride("separation", 4);
+        chipScroll.AddChild(_waveformChannelBar);
+
+        _waveformPlot = new SyncedWaveformPlot
+        {
+            CustomMinimumSize = new Vector2(200, 102),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Stop,
+        };
+        _waveformPlot.SeekFractionRequested += OnWaveformSeekFraction;
+        _waveformBody.AddChild(_waveformPlot);
+
+        SyncWaveformScaleButton();
+        ApplyWaveformCollapseState();
     }
 
     private static VBoxContainer Page(TabContainer tabs, string title)
@@ -409,19 +563,106 @@ public partial class RealMatchReviewPanel : Control
     {
         var recording = RealMatchReviewData.LoadRecording(path);
         var poses = RealMatchReviewData.ExtractPoses(recording);
+        var keyEvents = RealMatchTrajectoryProjection.ExtractKeyEvents(recording);
+        var waveform = RealMatchWaveformModel.Build(recording, keyEvents);
         _recording = recording;
         _poses = poses;
+        _keyEvents = keyEvents;
+        _waveformDataset = waveform;
         _steps.Clear();
-        for (var i = 0; i < recording.Events.Count; i++) if (recording.Events[i].Type == "decision") _steps.Add(i);
-        if (_steps.Count == 0) for (var i = 0; i < recording.Events.Count; i++) _steps.Add(i);
+
+        var decisionIndices = new List<int>();
+        for (var i = 0; i < recording.Events.Count; i++)
+        {
+            if (recording.Events[i].Type == "decision") decisionIndices.Add(i);
+        }
+        if (recording.Format == RealMatchReviewData.FormatRealMatchV1 && decisionIndices.Count >= 2)
+        {
+            _steps.AddRange(decisionIndices);
+        }
+        else
+        {
+            _steps.AddRange(waveform.NavigableEventIndices);
+        }
+
         _timeline.MaxValue = Math.Max(1, recording.Events.Count - 1);
         SetPlaying(false);
-        SetStep(0);
-        _log.Text = "无已打开的日志。";
-        var logPath = Path.ChangeExtension(path, ".log");
-        if (File.Exists(logPath)) _log.Text = File.ReadAllText(logPath);
-        SetStatus($"已载入 {Path.GetFileName(path)} · {recording.Format} · {_steps.Count} 步（同名日志独立显示）", UiTheme.AccentGreen);
+        _trajectoryDirty = true;
+        RebuildWaveformControls();
+        UpdateJumpButtons();
+        SetStep(_steps[0]);
+        SyncRect();
+
+        var isDirectTextLog = recording.Format is RealMatchReviewData.FormatRobotLog or RealMatchReviewData.FormatRobotJsonl;
+        if (isDirectTextLog)
+        {
+            _log.Text = File.ReadAllText(path);
+        }
+        else
+        {
+            _log.Text = "无已打开的独立日志。";
+            var logPath = Path.ChangeExtension(path, ".log");
+            if (File.Exists(logPath)) _log.Text = File.ReadAllText(logPath);
+        }
+
+        var usPoses = poses.Count(p => p.Role == RoleNames.Us);
+        var themPoses = poses.Count(p => p.Role == RoleNames.Them);
+        var posePart = poses.Count > 0
+            ? $"位姿 {poses.Count} 点（我方 {usPoses} / 对手 {themPoses}）"
+            : "无位姿记录";
+        SetStatus($"已载入 {Path.GetFileName(path)} · {recording.Format} · {_steps.Count} 步 · {posePart}", UiTheme.AccentGreen);
     });
+
+    private void ToggleTrailOption(ref bool field)
+    {
+        field = !field;
+        SyncTrailToggleStyles();
+        _trajectoryDirty = true;
+        UpdatePoses();
+    }
+
+    private void SyncTrailToggleStyles()
+    {
+        if (_showTrailBtn is null) return;
+        UiTheme.StyleButton(_showTrailBtn, UiButtonVariant.ToggleChip, UiTheme.AccentBlue, active: _showTrajectory, padX: 8, padY: 4);
+        UiTheme.StyleButton(_showFutureBtn, UiButtonVariant.ToggleChip, UiTheme.AccentBlue, active: _showTrajectory && _showFuturePreview, padX: 8, padY: 4);
+        UiTheme.StyleButton(_showMarkersBtn, UiButtonVariant.ToggleChip, UiTheme.AccentAmber, active: _showTrajectory && _showEventMarkers, padX: 8, padY: 4);
+        _showFutureBtn.Disabled = !_showTrajectory;
+        _showMarkersBtn.Disabled = !_showTrajectory;
+    }
+
+    private void UpdateJumpButtons()
+    {
+        if (_prevStateBtn is null) return;
+        var hasState = _keyEvents.StateChangeIndices.Count > 0;
+        var hasAlert = _keyEvents.AlertIndices.Count > 0;
+        _prevStateBtn.Disabled = !hasState;
+        _nextStateBtn.Disabled = !hasState;
+        _prevAlertBtn.Disabled = !hasAlert;
+        _nextAlertBtn.Disabled = !hasAlert;
+        _prevStateBtn.TooltipText = hasState ? $"跳到上一处状态切换（共 {_keyEvents.StateChangeIndices.Count} 处）" : "当前记录无状态切换事件";
+        _nextStateBtn.TooltipText = hasState ? $"跳到下一处状态切换（共 {_keyEvents.StateChangeIndices.Count} 处）" : "当前记录无状态切换事件";
+        _prevAlertBtn.TooltipText = hasAlert ? $"跳到上一处警戒事件（共 {_keyEvents.AlertIndices.Count} 处）" : "当前记录无警戒事件";
+        _nextAlertBtn.TooltipText = hasAlert ? $"跳到下一处警戒事件（共 {_keyEvents.AlertIndices.Count} 处）" : "当前记录无警戒事件";
+    }
+
+    private void JumpInList(IReadOnlyList<int> indices, int direction, string emptyNotice)
+    {
+        if (_recording is null || indices.Count == 0)
+        {
+            SetStatus(emptyNotice, UiTheme.AccentAmber);
+            return;
+        }
+        int? target = direction < 0
+            ? indices.Where(i => i < _index).Select(i => (int?)i).LastOrDefault()
+            : indices.Where(i => i > _index).Select(i => (int?)i).FirstOrDefault();
+        if (target is null)
+        {
+            SetStatus(emptyNotice, UiTheme.AccentAmber);
+            return;
+        }
+        SetStep(target.Value);
+    }
 
     private void LoadLog(string path) => Run(() =>
     {
@@ -456,30 +697,266 @@ public partial class RealMatchReviewPanel : Control
         var end = _steps.FirstOrDefault(i => i > _index, _recording.Events.Count);
         _step.Text = $"事件 {_index + 1} / {_recording.Events.Count}  ·  {_recording.Events[_index].Time:0.###} s";
         var b = new StringBuilder();
-        if (_recording.Format == "patrol-csv") b.AppendLine("FSM：未记录   视觉：未记录   左右电机：未记录");
-        for (var i = start; i < end; i++)
+        if (_recording.Format == RealMatchReviewData.FormatPatrolCsv) b.AppendLine("FSM：未记录   视觉：未记录   左右电机：未记录");
+        // 先展示当前选中事件（置顶可见），再附上同时间戳伴随位姿与后续同组记录。
+        void AppendEvent(int idx, string prefix)
         {
-            var ev = _recording.Events[i];
-            var marker = i == _index ? "▶ " : i > _index ? "  [后续] " : "  ";
-            b.AppendLine($"{marker}[{i}] {ev.Time:0.###} s · {ev.Type}");
+            var ev = _recording.Events[idx];
+            b.AppendLine($"{prefix}[{idx}] {ev.Time:0.###} s · {ev.Type}");
             foreach (var item in ev.Values) b.AppendLine($"  {item.Key}: {item.Value ?? "未记录"}");
         }
-        b.AppendLine("FSM / 视觉 / 左右电机：未提供的字段为未记录。");
+        AppendEvent(_index, "▶ ");
+        var companionStart = start;
+        while (companionStart > 0
+            && _recording.Events[companionStart - 1].Type == "pose"
+            && Math.Abs(_recording.Events[companionStart - 1].Time - _recording.Events[_index].Time) <= 1e-12)
+        {
+            companionStart--;
+        }
+        for (var i = companionStart; i < _index; i++)
+        {
+            var prefix = _recording.Events[i].Type == "pose"
+                && Math.Abs(_recording.Events[i].Time - _recording.Events[_index].Time) <= 1e-12
+                ? "  [同刻位姿] "
+                : "  ";
+            AppendEvent(i, prefix);
+        }
+        for (var i = _index + 1; i < end; i++)
+        {
+            AppendEvent(i, "  [后续] ");
+        }
+        b.AppendLine("未提供的字段保持未记录，不从模拟器补值。");
         _details.Text = b.ToString();
+        _trajectoryDirty = true;
         UpdatePoses();
+        RefreshWaveformCursor();
+    }
+
+    private void ToggleWaveformScaleMode()
+    {
+        _waveformScaleMode = _waveformScaleMode == WaveformScaleMode.NormalizedPerChannel
+            ? WaveformScaleMode.SharedRaw
+            : WaveformScaleMode.NormalizedPerChannel;
+        SyncWaveformScaleButton();
+        RefreshWaveformVisuals();
+    }
+
+    private void SyncWaveformScaleButton()
+    {
+        if (_waveformScaleBtn is null) return;
+        var isNorm = _waveformScaleMode == WaveformScaleMode.NormalizedPerChannel;
+        _waveformScaleBtn.Text = isNorm ? "纵轴: 独立归一化" : "纵轴: 共享原值";
+        UiTheme.StyleButton(_waveformScaleBtn, UiButtonVariant.ToggleChip,
+            isNorm ? UiTheme.AccentBlue : UiTheme.AccentAmber, active: true, padX: 8, padY: 3);
+    }
+
+    private void ApplyWaveformCollapseState()
+    {
+        if (_waveformBody is null || _waveformCollapseBtn is null) return;
+        _waveformBody.Visible = !_waveformCollapsed;
+        _waveformCollapseBtn.Text = _waveformCollapsed ? "展开 ▴" : "收起 ▾";
+        if (_waveformCollapsed) _waveformPlot?.CancelScrub();
+        SyncRect();
+    }
+
+    private void RebuildWaveformControls()
+    {
+        foreach (var child in _waveformGroupBar.GetChildren()) child.QueueFree();
+        foreach (var child in _waveformChannelBar.GetChildren()) child.QueueFree();
+        _waveformChannelButtons.Clear();
+        _waveformChannelColors.Clear();
+        _activeWaveformChannels.Clear();
+
+        if (_waveformDataset is null || !_waveformDataset.HasChannels)
+        {
+            _waveformPlot.Configure(null, [], _waveformScaleMode);
+            RefreshWaveformCursor();
+            return;
+        }
+
+        foreach (var name in _waveformDataset.DefaultChannelNames) _activeWaveformChannels.Add(name);
+
+        // 动态分组快选按钮（只显示当前记录确实包含通道的分组）
+        var recommendBtn = MakeCompactDockButton("推荐", UiButtonVariant.Ghost, UiTheme.AccentBlue, () =>
+        {
+            _activeWaveformChannels.Clear();
+            foreach (var name in _waveformDataset.DefaultChannelNames) _activeWaveformChannels.Add(name);
+            RefreshWaveformVisuals();
+        });
+        recommendBtn.TooltipText = "恢复默认精选核心通道（最多 4 条）";
+        _waveformGroupBar.AddChild(recommendBtn);
+
+        foreach (var group in new[] { WaveformChannelGroup.Gray, WaveformChannelGroup.Motor, WaveformChannelGroup.Vision, WaveformChannelGroup.Shovel, WaveformChannelGroup.Pose, WaveformChannelGroup.Other })
+        {
+            var members = _waveformDataset.Channels.Where(c => c.Group == group).ToList();
+            if (members.Count == 0) continue;
+            var g = group;
+            var btn = MakeCompactDockButton(RealMatchWaveformModel.GroupDisplayName(g), UiButtonVariant.Ghost, UiTheme.TextSecondary, () =>
+            {
+                _activeWaveformChannels.Clear();
+                foreach (var c in members.Take(6)) _activeWaveformChannels.Add(c.Name);
+                RefreshWaveformVisuals();
+            });
+            btn.TooltipText = $"快速切换至 {RealMatchWaveformModel.GroupDisplayName(g)} 分组（共 {members.Count} 通道，最多同时选中 6 条）";
+            _waveformGroupBar.AddChild(btn);
+        }
+
+        var clearBtn = MakeCompactDockButton("清空", UiButtonVariant.Ghost, UiTheme.TextMuted, () =>
+        {
+            _activeWaveformChannels.Clear();
+            RefreshWaveformVisuals();
+        });
+        clearBtn.TooltipText = "取消勾选所有通道";
+        _waveformGroupBar.AddChild(clearBtn);
+
+        // 每通道芯片 + 调色板绑定
+        for (int i = 0; i < _waveformDataset.Channels.Count; i++)
+        {
+            var ch = _waveformDataset.Channels[i];
+            var col = SyncedWaveformPlot.PaletteColor(i);
+            _waveformChannelColors[ch.Name] = col;
+            var chName = ch.Name;
+            var chip = MakeCompactDockButton(chName, UiButtonVariant.ToggleChip, col, () =>
+            {
+                if (!_activeWaveformChannels.Remove(chName)) _activeWaveformChannels.Add(chName);
+                RefreshWaveformVisuals();
+            });
+            chip.TooltipText = $"{ch.Name}（{RealMatchWaveformModel.GroupDisplayName(ch.Group)}）· 有效 {ch.ValidCount} 点 · 范围 [{RealMatchWaveformModel.FormatCompactValue(ch.Min)}, {RealMatchWaveformModel.FormatCompactValue(ch.Max)}]";
+            _waveformChannelBar.AddChild(chip);
+            _waveformChannelButtons[ch.Name] = chip;
+        }
+
+        RefreshWaveformVisuals();
+    }
+
+    private static Button MakeCompactDockButton(string text, UiButtonVariant variant, Color accent, Action action)
+    {
+        var btn = new Button
+        {
+            Text = text,
+            CustomMinimumSize = new Vector2(0, 22),
+            FocusMode = FocusModeEnum.None,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 11);
+        UiTheme.StyleButton(btn, variant, accent, active: false, padX: 7, padY: 2);
+        btn.Pressed += action;
+        return btn;
+    }
+
+    private void RefreshWaveformVisuals()
+    {
+        if (_waveformDataset is null) return;
+        var activeOrdered = _waveformDataset.Channels
+            .Where(c => _activeWaveformChannels.Contains(c.Name))
+            .Select(c => c.Name)
+            .ToList();
+        // 把已激活通道芯片排到横向栏最左侧，确保当前激活曲线的实时原值读数始终一眼可见（无需横向翻找）。
+        var childIndex = 0;
+        foreach (var ch in _waveformDataset.Channels)
+        {
+            if (_activeWaveformChannels.Contains(ch.Name) && _waveformChannelButtons.TryGetValue(ch.Name, out var activeBtn))
+            {
+                _waveformChannelBar.MoveChild(activeBtn, childIndex++);
+            }
+        }
+        foreach (var ch in _waveformDataset.Channels)
+        {
+            if (!_activeWaveformChannels.Contains(ch.Name) && _waveformChannelButtons.TryGetValue(ch.Name, out var inactiveBtn))
+            {
+                _waveformChannelBar.MoveChild(inactiveBtn, childIndex++);
+            }
+        }
+        _waveformPlot.Configure(_waveformDataset, activeOrdered, _waveformScaleMode);
+        RefreshWaveformCursor();
+    }
+
+    private void RefreshWaveformCursor()
+    {
+        if (_waveformTimeLabel is null) return;
+        if (_recording is null || _recording.Events.Count == 0)
+        {
+            _waveformTimeLabel.Text = "未载入记录";
+            return;
+        }
+
+        var currentTime = _recording.Events[_index].Time;
+        var totalCh = _waveformDataset?.Channels.Count ?? 0;
+        var activeCh = _activeWaveformChannels.Count;
+        _waveformTimeLabel.Text = totalCh > 0
+            ? $"t = {currentTime:0.###} s · {activeCh}/{totalCh} 通道"
+            : $"t = {currentTime:0.###} s · 无数值通道";
+
+        if (_waveformDataset is not null && _waveformDataset.HasChannels)
+        {
+            foreach (var ch in _waveformDataset.Channels)
+            {
+                if (!_waveformChannelButtons.TryGetValue(ch.Name, out var btn)) continue;
+                var active = _activeWaveformChannels.Contains(ch.Name);
+                var col = _waveformChannelColors.GetValueOrDefault(ch.Name, UiTheme.AccentBlue);
+                if (active)
+                {
+                    var readout = RealMatchWaveformModel.ValueAtOrBefore(ch, _index);
+                    var valText = readout is null
+                        ? "—"
+                        : readout.IsExact
+                            ? RealMatchWaveformModel.FormatCompactValue(readout.Value)
+                            : $"{RealMatchWaveformModel.FormatCompactValue(readout.Value)}@{readout.Time:0.##}s";
+                    btn.Text = $"● {ch.Name}={valText}";
+                }
+                else
+                {
+                    btn.Text = ch.Name;
+                }
+                UiTheme.StyleButton(btn, UiButtonVariant.ToggleChip, col, active: active, padX: 7, padY: 2);
+            }
+        }
+        _waveformPlot.SetCursor(_index, currentTime);
+    }
+
+    private void OnWaveformSeekFraction(double xFraction)
+    {
+        if (_recording is null || _waveformDataset is null) return;
+        SetPlaying(false);
+        var target = RealMatchWaveformModel.FindNearestEventIndex(_waveformDataset, _recording, xFraction);
+        if (target != _index) SetStep(target);
     }
 
     private void UpdatePoses()
     {
+        if (_arena is null || _scenario is null) return;
         var us = RealMatchReviewData.PoseAtOrBefore(_poses, "us", _recording is null ? -1 : _index);
         var them = RealMatchReviewData.PoseAtOrBefore(_poses, "them", _recording is null ? -1 : _index);
         ShowPose("us", us);
         ShowPose("them", them);
-        static string Describe(string role, ReviewPose? pose) => pose is null
-            ? role + "：未记录位姿"
-            : $"{role}：记录于 {pose.Time:0.###} s · source: {pose.Source}";
-        _poseStatus.Text = Describe("我方", us) + "\n" + Describe("对手", them)
-            + "\n擂台为当前场景示意；最近记录无插值或外推。\n高度为显示投影，不是实测。";
+
+        RealMatchTrajectoryFrame? trailFrame = null;
+        if (_recording is not null && _poses.Count > 0)
+        {
+            var opts = new RealMatchTrajectoryOptions(_showTrajectory, _showFuturePreview, _showEventMarkers);
+            trailFrame = RealMatchTrajectoryProjection.Build(_recording, _poses, _index, _scenario.Field, opts);
+        }
+        if (_trajectoryDirty)
+        {
+            _arena.ShowRealMatchTrajectory(trailFrame);
+            _trajectoryDirty = false;
+        }
+
+        static string Describe(string role, ReviewPose? pose, RealMatchRoleTrajectory? trail)
+        {
+            if (pose is null && trail is null) return role + "：未记录位姿";
+            if (pose is null && trail is not null)
+                return $"{role}：当前时刻前未记录位姿（全段共 {trail.TotalPoseCount} 点 · {trail.TotalDistanceMeters:0.00} m）";
+            var dist = trail is not null
+                ? $" · 轨迹 {trail.PastDistanceMeters:0.00}/{trail.TotalDistanceMeters:0.00} m（{trail.VisitedPoseCount}/{trail.TotalPoseCount} 点）"
+                : "";
+            return $"{role}：{pose!.Time:0.###} s · {pose.Source}{dist}";
+        }
+        var footer = _poses.Count > 0
+            ? "仅按记录位姿绘制轨迹（不插值/不外推）；高度为场地投影示意。"
+            : "当前记录未包含显式位姿或里程计字段，不绘制虚构车体与轨迹。";
+        _poseStatus.Text = Describe("我方", us, trailFrame?.Us)
+            + "\n" + Describe("对手", them, trailFrame?.Them)
+            + "\n" + footer;
     }
 
     public void PresentPoses() { if (Visible) UpdatePoses(); }
@@ -788,4 +1265,284 @@ public partial class ReviewMap : Control
     }
 
     private bool IsInsideField(ReviewReference r) => r.X >= 0 && r.Y >= 0 && r.X <= FieldSize && r.Y <= FieldSize;
+}
+
+/// <summary>
+/// 左侧底部宽幅多通道同步示波器画布：
+/// 支持多通道保极值折线、状态切换/警戒竖标、当前时刻游标与交点圆点，以及左键点击/拖拽双向定位时间轴。
+/// </summary>
+public partial class SyncedWaveformPlot : Control
+{
+    private static readonly Color[] Palette =
+    [
+        UiTheme.AccentBlue,
+        UiTheme.AccentAmber,
+        UiTheme.AccentGreen,
+        UiTheme.AccentRed,
+        new(0.76f, 0.56f, 0.98f),
+        new(0.20f, 0.88f, 0.88f),
+        new(0.98f, 0.56f, 0.24f),
+        new(0.94f, 0.46f, 0.74f),
+    ];
+
+    public static Color PaletteColor(int index) => Palette[Math.Abs(index) % Palette.Length];
+
+    private sealed record CachedChannelCurve(
+        WaveformChannel Channel,
+        Color Color,
+        IReadOnlyList<IReadOnlyList<WaveformPlotPoint>> Segments);
+
+    private RealMatchWaveformDataset? _dataset;
+    private IReadOnlyList<string> _activeNames = [];
+    private WaveformScaleMode _scaleMode = WaveformScaleMode.NormalizedPerChannel;
+    private int _cursorEventIndex;
+    private double _cursorTime;
+    private bool _scrubbing;
+
+    private List<CachedChannelCurve> _cachedCurves = [];
+    private double _cachedSharedMin;
+    private double _cachedSharedMax = 1.0;
+    private int _cachedBuckets = -1;
+    private bool _curvesDirty = true;
+
+    public event Action<double>? SeekFractionRequested;
+
+    public void Configure(
+        RealMatchWaveformDataset? dataset,
+        IReadOnlyList<string> activeChannelNames,
+        WaveformScaleMode scaleMode)
+    {
+        _dataset = dataset;
+        _activeNames = activeChannelNames;
+        _scaleMode = scaleMode;
+        _curvesDirty = true;
+        QueueRedraw();
+    }
+
+    public void SetCursor(int eventIndex, double time)
+    {
+        _cursorEventIndex = eventIndex;
+        _cursorTime = time;
+        QueueRedraw();
+    }
+
+    public void CancelScrub() => _scrubbing = false;
+
+    private (float Left, float Right, float Top, float Bottom) PlotBounds()
+    {
+        var left = 48f;
+        var right = Math.Max(left + 24f, Size.X - 12f);
+        var top = 14f;
+        var bottom = Math.Max(top + 24f, Size.Y - 18f);
+        return (left, right, top, bottom);
+    }
+
+    private void EnsureCurvesBuilt(int buckets)
+    {
+        if (!_curvesDirty && _cachedBuckets == buckets) return;
+        _cachedCurves = [];
+        _cachedBuckets = buckets;
+        _curvesDirty = false;
+        if (_dataset is null || !_dataset.HasChannels || _activeNames.Count == 0) return;
+
+        var activeSet = new HashSet<string>(_activeNames, StringComparer.Ordinal);
+        var activeChannels = new List<(WaveformChannel Channel, Color Color)>();
+        for (int i = 0; i < _dataset.Channels.Count; i++)
+        {
+            var ch = _dataset.Channels[i];
+            if (activeSet.Contains(ch.Name))
+            {
+                activeChannels.Add((ch, PaletteColor(i)));
+            }
+        }
+        if (activeChannels.Count == 0) return;
+
+        (_cachedSharedMin, _cachedSharedMax) = RealMatchWaveformModel.ComputeSharedRange(
+            activeChannels.Select(x => x.Channel).ToList());
+        foreach (var (ch, col) in activeChannels)
+        {
+            var segs = RealMatchWaveformModel.BuildPlotSegments(
+                ch, _dataset.StartTime, _dataset.EndTime, _scaleMode, _cachedSharedMin, _cachedSharedMax, buckets);
+            _cachedCurves.Add(new CachedChannelCurve(ch, col, segs));
+        }
+    }
+
+    public override void _Draw()
+    {
+        var full = new Rect2(Vector2.Zero, Size);
+        DrawRect(full, UiTheme.SurfaceInset);
+        DrawRect(full, UiTheme.BorderSubtle, false, 1f);
+
+        var font = UiTheme.MonoRegular;
+        if (_dataset is null || !_dataset.HasChannels)
+        {
+            DrawString(UiTheme.SansRegular, new Vector2(14, Size.Y * 0.5f + 4),
+                "当前记录无可用数值通道（仅含文本或非数值字段）",
+                HorizontalAlignment.Left, Size.X - 28, 11, UiTheme.TextMuted);
+            return;
+        }
+
+        var (plotLeft, plotRight, plotTop, plotBottom) = PlotBounds();
+        var plotW = plotRight - plotLeft;
+        var plotH = plotBottom - plotTop;
+        var buckets = Math.Max(32, (int)MathF.Ceiling(plotW));
+        EnsureCurvesBuilt(buckets);
+
+        // 1) 背景网格
+        var gridColor = new Color(UiTheme.BorderSubtle, 0.24f);
+        for (var i = 0; i <= 2; i++)
+        {
+            var y = plotTop + plotH * (i / 2f);
+            DrawLine(new Vector2(plotLeft, y), new Vector2(plotRight, y), gridColor, 1f);
+        }
+        for (var i = 0; i <= 4; i++)
+        {
+            var x = plotLeft + plotW * (i / 4f);
+            DrawLine(new Vector2(x, plotTop), new Vector2(x, plotBottom), gridColor, 1f);
+        }
+
+        // 2) 纵轴与横轴刻度
+        if (_scaleMode == WaveformScaleMode.NormalizedPerChannel)
+        {
+            DrawString(font, new Vector2(4, plotTop + 8), "100%", HorizontalAlignment.Left, plotLeft - 6, 10, UiTheme.TextMuted);
+            DrawString(font, new Vector2(4, plotTop + plotH * 0.5f + 3), "50%", HorizontalAlignment.Left, plotLeft - 6, 10, UiTheme.TextMuted);
+            DrawString(font, new Vector2(4, plotBottom), "0%", HorizontalAlignment.Left, plotLeft - 6, 10, UiTheme.TextMuted);
+        }
+        else if (_cachedCurves.Count > 0)
+        {
+            var midVal = (_cachedSharedMin + _cachedSharedMax) * 0.5;
+            DrawString(font, new Vector2(4, plotTop + 8), RealMatchWaveformModel.FormatCompactValue(_cachedSharedMax), HorizontalAlignment.Left, plotLeft - 6, 10, UiTheme.TextMuted);
+            DrawString(font, new Vector2(4, plotTop + plotH * 0.5f + 3), RealMatchWaveformModel.FormatCompactValue(midVal), HorizontalAlignment.Left, plotLeft - 6, 10, UiTheme.TextMuted);
+            DrawString(font, new Vector2(4, plotBottom), RealMatchWaveformModel.FormatCompactValue(_cachedSharedMin), HorizontalAlignment.Left, plotLeft - 6, 10, UiTheme.TextMuted);
+        }
+
+        var startLabel = $"{_dataset.StartTime:0.##}s";
+        var midLabel = $"{(_dataset.StartTime + _dataset.EndTime) * 0.5:0.##}s";
+        var endLabel = $"{_dataset.EndTime:0.##}s";
+        DrawString(font, new Vector2(plotLeft, Size.Y - 4), startLabel, HorizontalAlignment.Left, -1, 10, UiTheme.TextMuted);
+        var midW = font.GetStringSize(midLabel, HorizontalAlignment.Left, -1, 10).X;
+        DrawString(font, new Vector2(plotLeft + (plotW - midW) * 0.5f, Size.Y - 4), midLabel, HorizontalAlignment.Left, -1, 10, UiTheme.TextMuted);
+        var endW = font.GetStringSize(endLabel, HorizontalAlignment.Left, -1, 10).X;
+        DrawString(font, new Vector2(plotRight - endW, Size.Y - 4), endLabel, HorizontalAlignment.Left, -1, 10, UiTheme.TextMuted);
+
+        // 3) 状态切换（黄虚线）与警戒（红竖线 + 顶三角）事件竖标
+        var duration = _dataset.Duration;
+        foreach (var marker in _dataset.Markers)
+        {
+            var frac = duration > 1e-12 ? Math.Clamp((marker.Time - _dataset.StartTime) / duration, 0.0, 1.0) : 0.5;
+            var mx = plotLeft + (float)frac * plotW;
+            if (marker.IsAlert)
+            {
+                var alertColor = new Color(UiTheme.AccentRed, 0.82f);
+                DrawLine(new Vector2(mx, plotTop), new Vector2(mx, plotBottom), alertColor, 1.4f);
+                DrawColoredPolygon(
+                    [new Vector2(mx - 4f, plotTop - 6f), new Vector2(mx + 4f, plotTop - 6f), new Vector2(mx, plotTop + 1f)],
+                    alertColor);
+            }
+            else
+            {
+                var stateColor = new Color(UiTheme.AccentAmber, 0.52f);
+                for (var y = plotTop; y < plotBottom; y += 7f)
+                {
+                    DrawLine(new Vector2(mx, y), new Vector2(mx, MathF.Min(plotBottom, y + 3.5f)), stateColor, 1.1f);
+                }
+            }
+        }
+
+        // 4) 多通道曲线（缺测断线、保极值降采样）
+        if (_cachedCurves.Count == 0)
+        {
+            DrawString(UiTheme.SansRegular, new Vector2(plotLeft + 10, plotTop + plotH * 0.5f + 4),
+                "点击上方通道芯片或分组按钮以显示曲线",
+                HorizontalAlignment.Left, plotW - 20, 11, UiTheme.TextMuted);
+        }
+        else
+        {
+            foreach (var curve in _cachedCurves)
+            {
+                foreach (var seg in curve.Segments)
+                {
+                    if (seg.Count == 1)
+                    {
+                        var pt = new Vector2(plotLeft + seg[0].XNorm * plotW, plotBottom - seg[0].YNorm * plotH);
+                        DrawCircle(pt, 2.4f, curve.Color);
+                        continue;
+                    }
+                    for (int i = 1; i < seg.Count; i++)
+                    {
+                        var p0 = new Vector2(plotLeft + seg[i - 1].XNorm * plotW, plotBottom - seg[i - 1].YNorm * plotH);
+                        var p1 = new Vector2(plotLeft + seg[i].XNorm * plotW, plotBottom - seg[i].YNorm * plotH);
+                        DrawLine(p0, p1, curve.Color, 1.75f, antialiased: true);
+                    }
+                }
+            }
+        }
+
+        // 5) 当前时刻亮色竖直游标 + 各激活通道当前值圆点 + 时刻胶囊
+        var cursorFrac = duration > 1e-12 ? Math.Clamp((_cursorTime - _dataset.StartTime) / duration, 0.0, 1.0) : 0.5;
+        var cx = plotLeft + (float)cursorFrac * plotW;
+        DrawLine(new Vector2(cx, plotTop - 2f), new Vector2(cx, plotBottom + 2f), new Color(0.94f, 0.98f, 1.00f, 0.92f), 1.6f);
+
+        foreach (var curve in _cachedCurves)
+        {
+            var readout = RealMatchWaveformModel.ValueAtOrBefore(curve.Channel, _cursorEventIndex);
+            // 仅在当前事件有真实采样时画交点实心圆，避免未采样时刻的历史保持值圆点悬空脱离折线。
+            if (readout is null || !readout.IsExact) continue;
+            var yMin = _scaleMode == WaveformScaleMode.SharedRaw ? _cachedSharedMin : curve.Channel.Min;
+            var yMax = _scaleMode == WaveformScaleMode.SharedRaw ? _cachedSharedMax : curve.Channel.Max;
+            var ySpan = yMax - yMin;
+            var yNorm = ySpan > 1e-12 ? (float)Math.Clamp((readout.Value - yMin) / ySpan, 0.0, 1.0) : 0.5f;
+            var cy = plotBottom - yNorm * plotH;
+            var dot = new Vector2(cx, cy);
+            DrawCircle(dot, 4.4f, new Color(0.08f, 0.11f, 0.16f, 0.95f));
+            DrawCircle(dot, 3.2f, curve.Color);
+        }
+
+        var pillText = $"{_cursorTime:0.##}s";
+        var pillTextSize = font.GetStringSize(pillText, HorizontalAlignment.Left, -1, 10);
+        var pillW = pillTextSize.X + 8f;
+        var pillX = Math.Clamp(cx - pillW * 0.5f, plotLeft, Math.Max(plotLeft, plotRight - pillW));
+        DrawRect(new Rect2(pillX, 1f, pillW, 12f), new Color(0.14f, 0.24f, 0.38f, 0.94f));
+        DrawString(font, new Vector2(pillX + 4f, 10.5f), pillText, HorizontalAlignment.Left, -1, 10, UiTheme.TextPrimary);
+    }
+
+    public override void _GuiInput(InputEvent e)
+    {
+        if (e is InputEventMouseButton mb)
+        {
+            if (mb.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown)
+            {
+                AcceptEvent();
+                return;
+            }
+            if (mb.ButtonIndex == MouseButton.Left)
+            {
+                if (mb.Pressed)
+                {
+                    _scrubbing = true;
+                    EmitSeekAt(mb.Position.X);
+                }
+                else
+                {
+                    _scrubbing = false;
+                }
+                AcceptEvent();
+            }
+            return;
+        }
+        if (e is InputEventMouseMotion mm && _scrubbing)
+        {
+            EmitSeekAt(mm.Position.X);
+            AcceptEvent();
+        }
+    }
+
+    private void EmitSeekAt(float localX)
+    {
+        if (_dataset is null) return;
+        var (plotLeft, plotRight, _, _) = PlotBounds();
+        var span = Math.Max(1f, plotRight - plotLeft);
+        var frac = Math.Clamp((localX - plotLeft) / span, 0.0, 1.0);
+        SeekFractionRequested?.Invoke(frac);
+    }
 }

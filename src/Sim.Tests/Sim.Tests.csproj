@@ -34,6 +34,10 @@
     <!-- Godot 壳里无 Godot 依赖的适配器/会话/校验: 链接进来即可在无 Godot 环境回归。 -->
     <Compile Include="..\..\godot\src\SnapshotView.cs" Link="godot\SnapshotView.cs" />
     <Compile Include="..\..\godot\src\RealMatchReviewData.cs" Link="godot\RealMatchReviewData.cs" />
+    <!-- 实车复盘 3D 轨迹线与战术事件标记纯投影逻辑（无 Godot 依赖）。 -->
+    <Compile Include="..\..\godot\src\RealMatchTrajectoryProjection.cs" Link="godot\RealMatchTrajectoryProjection.cs" />
+    <!-- 实车复盘时间轴同步多通道波形数据抽取、保极值降采样与点击反查（无 Godot 依赖）。 -->
+    <Compile Include="..\..\godot\src\RealMatchWaveformModel.cs" Link="godot\RealMatchWaveformModel.cs" />
     <Compile Include="..\..\godot\src\MatchSession.cs" Link="godot\MatchSession.cs" />
     <Compile Include="..\..\godot\src\ParityCheck.cs" Link="godot\ParityCheck.cs" />
     <Compile Include="..\..\godot\src\LayoutDraft.cs" Link="godot\LayoutDraft.cs" />

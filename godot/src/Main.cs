@@ -195,6 +195,7 @@ public partial class Main : Node
             _reviewSuspendedDriver = null;
             _hud.ProcessMode = ProcessModeEnum.Inherit;
             _hud.SetRealReviewMode(false);
+            _visualizer.ShowRealMatchTrajectory(null);
             foreach (var role in new[] { "us", "them" })
             {
                 var root = _visualizer.RobotRoot(role)!;
@@ -279,6 +280,14 @@ public partial class Main : Node
                 if (reviewTabIdx >= 0 && reviewTabIdx + 1 < userArgs.Length && int.TryParse(userArgs[reviewTabIdx + 1], out var reviewTab))
                 {
                     _realReview.SelectSubTab(reviewTab);
+                }
+                if (Array.IndexOf(userArgs, "--auto-review-waveform-collapsed") >= 0)
+                {
+                    _realReview.SetWaveformCollapsedForQa(true);
+                }
+                if (Array.IndexOf(userArgs, "--auto-review-waveform-raw") >= 0)
+                {
+                    _realReview.SetWaveformScaleModeForQa(WaveformScaleMode.SharedRaw);
                 }
                 GD.Print("[shell] --auto-review: 已打开实车复盘模式");
             }

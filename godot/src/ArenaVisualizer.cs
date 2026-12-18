@@ -64,6 +64,10 @@ public partial class ArenaVisualizer : Node3D
     private MeshInstance3D? _debugMarkersNode;
     private ImmediateMesh? _debugLinesMesh;
     private ImmediateMesh? _debugMarkersMesh;
+    private MeshInstance3D? _reviewTrailLinesNode;
+    private MeshInstance3D? _reviewTrailTrianglesNode;
+    private ImmediateMesh? _reviewTrailLinesMesh;
+    private ImmediateMesh? _reviewTrailTrianglesMesh;
     private StandardMaterial3D? _debugOverlayMaterial;
     private Texture2D? _buffBlockTexture;
     private Texture2D? _debuffBlockTexture;
@@ -616,6 +620,225 @@ public partial class ArenaVisualizer : Node3D
 
         _debugLinesNode.Visible = hasLines;
         _debugMarkersNode.Visible = hasMarkers;
+    }
+
+    /// <summary>
+    /// 渲染实车复盘的 3D 战术轨迹（独立于 F3 调试叠加层）：
+    /// 已走轨迹用宽丝带 + 中心线，后续预览用半透明虚线，起点/状态切换/警戒事件用立标。
+    /// 传入 null 时隐藏全部轨迹网格，退出复盘后零残留、零每帧开销。
+    /// </summary>
+    public void ShowRealMatchTrajectory(RealMatchTrajectoryFrame? frame)
+    {
+        EnsureReviewTrailNodes();
+        if (_reviewTrailLinesNode is null || _reviewTrailTrianglesNode is null
+            || _reviewTrailLinesMesh is null || _reviewTrailTrianglesMesh is null)
+        {
+            return;
+        }
+
+        if (frame is null || !frame.HasAnyPose || !frame.Options.ShowTrajectory)
+        {
+            _reviewTrailLinesNode.Visible = false;
+            _reviewTrailTrianglesNode.Visible = false;
+            return;
+        }
+
+        _reviewTrailLinesMesh.ClearSurfaces();
+        _reviewTrailTrianglesMesh.ClearSurfaces();
+
+        var lines = new List<(Vector3 Pos, Color Color)>(256);
+        var triangles = new List<(Vector3 Pos, Color Color)>(512);
+
+        EmitRealMatchRoleTrajectory(frame.Us, new Color(0.24f, 0.74f, 1.00f), lines, triangles);
+        EmitRealMatchRoleTrajectory(frame.Them, new Color(1.00f, 0.36f, 0.32f), lines, triangles);
+
+        var hasLines = false;
+        var hasTriangles = false;
+        if (lines.Count >= 2)
+        {
+            _reviewTrailLinesMesh.SurfaceBegin(Mesh.PrimitiveType.Lines);
+            foreach (var (pos, color) in lines)
+            {
+                _reviewTrailLinesMesh.SurfaceSetColor(color);
+                _reviewTrailLinesMesh.SurfaceAddVertex(pos);
+            }
+            _reviewTrailLinesMesh.SurfaceEnd();
+            hasLines = true;
+        }
+        if (triangles.Count >= 3)
+        {
+            _reviewTrailTrianglesMesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+            foreach (var (pos, color) in triangles)
+            {
+                _reviewTrailTrianglesMesh.SurfaceSetColor(color);
+                _reviewTrailTrianglesMesh.SurfaceAddVertex(pos);
+            }
+            _reviewTrailTrianglesMesh.SurfaceEnd();
+            hasTriangles = true;
+        }
+
+        _reviewTrailLinesNode.Visible = hasLines;
+        _reviewTrailTrianglesNode.Visible = hasTriangles;
+    }
+
+    private void EnsureReviewTrailNodes()
+    {
+        EnsureDebugOverlayNodes();
+        if (_reviewTrailLinesNode is not null)
+        {
+            return;
+        }
+        _reviewTrailLinesMesh = new ImmediateMesh();
+        _reviewTrailLinesNode = new MeshInstance3D
+        {
+            Name = "RealMatchTrailLines",
+            Mesh = _reviewTrailLinesMesh,
+            MaterialOverride = _debugOverlayMaterial,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
+        AddChild(_reviewTrailLinesNode);
+
+        _reviewTrailTrianglesMesh = new ImmediateMesh();
+        _reviewTrailTrianglesNode = new MeshInstance3D
+        {
+            Name = "RealMatchTrailTriangles",
+            Mesh = _reviewTrailTrianglesMesh,
+            MaterialOverride = _debugOverlayMaterial,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
+        AddChild(_reviewTrailTrianglesNode);
+    }
+
+    private static void EmitRealMatchRoleTrajectory(
+        RealMatchRoleTrajectory? roleTrail,
+        Color baseColor,
+        List<(Vector3 Pos, Color Color)> lines,
+        List<(Vector3 Pos, Color Color)> triangles)
+    {
+        if (roleTrail is null) return;
+
+        // 1) 后续轨迹淡色虚线预览（略微低 2 mm，让亮色已走轨迹始终压在上面）
+        if (roleTrail.FuturePoints.Count >= 2)
+        {
+            var futureColor = baseColor with { A = 0.30f };
+            var futureDotColor = baseColor with { A = 0.38f };
+            for (int i = 1; i < roleTrail.FuturePoints.Count; i++)
+            {
+                var a = ToGodotVec(roleTrail.FuturePoints[i - 1].WorldPosition) - new Vector3(0, 0.002f, 0);
+                var b = ToGodotVec(roleTrail.FuturePoints[i].WorldPosition) - new Vector3(0, 0.002f, 0);
+                AddDashedHorizontalRibbon(triangles, a, b, 0.008f, 0.07f, 0.045f, futureColor);
+                AddHorizontalDiamond(triangles, b, 0.013f, futureDotColor);
+            }
+        }
+
+        // 2) 已走轨迹亮色丝带 + 方向渐亮 + 节点圆点
+        var pastCount = roleTrail.PastPoints.Count;
+        if (pastCount >= 1)
+        {
+            for (int i = 0; i < pastCount; i++)
+            {
+                var t = pastCount > 1 ? (float)i / (pastCount - 1) : 1f;
+                var alpha = 0.56f + 0.40f * t;
+                var segColor = baseColor.Lightened(0.08f * t) with { A = alpha };
+                var p = ToGodotVec(roleTrail.PastPoints[i].WorldPosition);
+                AddHorizontalDiamond(triangles, p, 0.015f, segColor);
+
+                if (i > 0)
+                {
+                    var prev = ToGodotVec(roleTrail.PastPoints[i - 1].WorldPosition);
+                    AddHorizontalRibbonSegment(triangles, prev, p, 0.014f, segColor);
+                    AddSegment(lines, prev + new Vector3(0, 0.002f, 0), p + new Vector3(0, 0.002f, 0),
+                        baseColor.Lightened(0.28f) with { A = MathF.Min(1f, alpha + 0.08f) });
+                }
+            }
+        }
+
+        // 3) 当前记录点高亮航向箭头
+        if (roleTrail.CurrentPoint is { } cur)
+        {
+            var curPos = ToGodotVec(cur.WorldPosition) + new Vector3(0, 0.004f, 0);
+            var haloColor = new Color(0.96f, 0.98f, 1.00f, 0.92f);
+            AddHorizontalDiamond(triangles, curPos, 0.026f, haloColor);
+            var headDir = new Vector3((float)Math.Cos(cur.WorldHeading), 0f, (float)Math.Sin(cur.WorldHeading));
+            var arrowStart = curPos + new Vector3(0, 0.095f, 0);
+            AddArrow(lines, arrowStart, arrowStart + headDir * 0.24f, baseColor.Lightened(0.32f) with { A = 0.98f });
+        }
+
+        // 4) 战术事件标记（起点绿 / 切状态黄 / 警戒红立标，立标高度高于车体避免被车壳遮挡）
+        foreach (var marker in roleTrail.Markers)
+        {
+            var pos = ToGodotVec(marker.WorldPosition) + new Vector3(0, 0.004f, 0);
+            var alphaScale = marker.Reached ? 1.0f : 0.36f;
+            var (color, baseRadius, pinHeight, topRadius, drawCross, drawTopHalo) = marker.Kind switch
+            {
+                RealMatchMarkerKind.Alert => (new Color(1.00f, 0.22f, 0.18f, 0.98f * alphaScale), 0.046f, 0.24f, 0.036f, true, true),
+                RealMatchMarkerKind.StateChange => (new Color(1.00f, 0.78f, 0.18f, 0.95f * alphaScale), 0.034f, 0.15f, 0.024f, true, false),
+                _ => (new Color(0.20f, 0.92f, 0.48f, 0.95f * alphaScale), 0.036f, 0.11f, 0.020f, false, false),
+            };
+            AddHorizontalDiamond(triangles, pos, baseRadius, color);
+            var top = pos + new Vector3(0, pinHeight, 0);
+            AddSegment(lines, pos, top, color);
+            AddHorizontalDiamond(triangles, top, topRadius, color);
+            if (drawCross)
+            {
+                AddCrossTick(lines, pos + new Vector3(0, 0.002f, 0), baseRadius * 1.35f, color);
+            }
+            if (drawTopHalo)
+            {
+                AddCrossTick(lines, top + new Vector3(0, 0.002f, 0), topRadius * 1.65f, color);
+            }
+        }
+    }
+
+    private static void AddHorizontalRibbonSegment(
+        List<(Vector3 Pos, Color Color)> triangles,
+        Vector3 a,
+        Vector3 b,
+        float halfWidth,
+        Color color)
+    {
+        var dx = b.X - a.X;
+        var dz = b.Z - a.Z;
+        var lenSq = dx * dx + dz * dz;
+        if (lenSq < 1e-8f) return;
+        var invLen = 1f / MathF.Sqrt(lenSq);
+        var side = new Vector3(-dz * invLen * halfWidth, 0f, dx * invLen * halfWidth);
+        var aL = a + side;
+        var aR = a - side;
+        var bL = b + side;
+        var bR = b - side;
+        triangles.Add((aL, color));
+        triangles.Add((bL, color));
+        triangles.Add((bR, color));
+        triangles.Add((aL, color));
+        triangles.Add((bR, color));
+        triangles.Add((aR, color));
+    }
+
+    private static void AddDashedHorizontalRibbon(
+        List<(Vector3 Pos, Color Color)> triangles,
+        Vector3 a,
+        Vector3 b,
+        float halfWidth,
+        float dashLength,
+        float gapLength,
+        Color color)
+    {
+        var delta = b - a;
+        var total = delta.Length();
+        if (total < 1e-4f) return;
+        var stride = dashLength + gapLength;
+        var cursor = 0f;
+        while (cursor < total)
+        {
+            var end = MathF.Min(total, cursor + dashLength);
+            var p0 = a + delta * (cursor / total);
+            var p1 = a + delta * (end / total);
+            AddHorizontalRibbonSegment(triangles, p0, p1, halfWidth, color);
+            cursor += stride;
+        }
     }
 
     private void EnsureDebugOverlayNodes()

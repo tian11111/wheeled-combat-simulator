@@ -1,0 +1,18 @@
+# 合成示例小车日志（synthetic-example，仅用于演示 .log 解析与 3D 轨迹复盘，非实车采集数据）
+# 平台范围：[0.7, 3.1] x [0.7, 3.1] m，中心 (1.9, 1.9) m
+--- robot log session start ---
+[0.000] INFO [STATE] state=START_CLIMB x=1.90 y=0.40 heading=1.571 source=synthetic-example left_cmd=320 right_cmd=320 gray_front=180
+[0.000] INFO [POSE] role=them x=1.90 y=2.95 heading=-1.571 source=synthetic-example
+[0.400] INFO [STATE] state=PATROL x=1.90 y=0.92 heading=1.571 source=synthetic-example gray_front=520 on_stage=1 left_cmd=260 right_cmd=260
+[0.800] INFO [DECISION] state=PATROL action="中路巡台扫描" x=1.92 y=1.35 heading=1.220 source=synthetic-example left_cmd=240 right_cmd=180
+[0.800] INFO [POSE] role=them x=1.65 y=2.55 heading=-2.050 source=synthetic-example
+[1.200] INFO [STATE] state=TRACK_GOOD target=buff conf=0.91 offset_x=-0.14 x=2.12 y=1.68 heading=0.620 source=synthetic-example left_cmd=260 right_cmd=310
+[1.600] INFO [STATE] state=PUSH_GOOD action="居中前推增益块" target=buff conf=0.94 offset_x=0.03 x=2.48 y=1.86 heading=0.220 source=synthetic-example left_cmd=400 right_cmd=400
+[1.600] INFO [POSE] role=them x=1.38 y=2.15 heading=-1.820 source=synthetic-example
+[2.000] INFO [DECISION] state=PUSH_GOOD action="持续推块逼近台沿" x=2.82 y=1.93 heading=0.140 source=synthetic-example gray_front=410 left_cmd=380 right_cmd=380
+[2.250] WARN [SAFETY] state=EDGE_RECOVER alert=1 edge=front shovel_hang=1 reason="台沿黑带与铲下悬空警戒" x=2.98 y=1.96 heading=0.100 source=synthetic-example gray_front=145 left_cmd=-400 right_cmd=-400
+[2.250] INFO [POSE] role=them x=1.32 y=1.78 heading=-0.950 source=synthetic-example
+[2.650] INFO [DECISION] state=EDGE_RECOVER action="倒车撤离台沿" alert=0 x=2.66 y=1.90 heading=0.160 source=synthetic-example gray_front=590 left_cmd=-320 right_cmd=-260
+[3.100] INFO [STATE] state=PATROL action="恢复中心巡台" x=2.34 y=1.82 heading=2.680 source=synthetic-example gray_front=760 left_cmd=200 right_cmd=240
+[3.100] INFO [POSE] role=them x=1.58 y=1.52 heading=-0.420 source=synthetic-example
+[3.550] INFO [DECISION] state=PATROL action="向中轴回防" x=2.02 y=1.96 heading=2.920 source=synthetic-example left_cmd=240 right_cmd=240
