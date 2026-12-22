@@ -22,6 +22,7 @@ internal static unsafe class MujocoContacts
     private const int ContactGeom0Offset = 540;
     private const int ContactGeom1Offset = 544;
     private const int ContactPointerOrdinal = 98;
+    private const int MaxPlausibleContacts = 4096;
 
     static MujocoContacts()
     {
@@ -100,12 +101,19 @@ internal static unsafe class MujocoContacts
         return (header->Narena, header->MaxuseArena);
     }
 
+    /// <summary>读取当前 mjData 峰值接触数与峰值约束行总数（压力场景验证不触及 nconmax/njmax）。</summary>
+    internal static (int MaxuseCon, int MaxuseEfc) ReadContactPeakUsage(IntPtr data)
+    {
+        var header = (DataHeader*)data;
+        return (header->MaxuseCon, header->MaxuseEfc);
+    }
+
     /// <summary>读取当前所有活动接触的完整几何/帧/摩擦字段。</summary>
     internal static List<ContactSnapshot> ReadContacts(IntPtr data)
     {
         var header = (DataHeader*)data;
         var ncon = header->Ncon;
-        if (ncon < 0 || ncon > 500)
+        if (ncon < 0 || ncon > MaxPlausibleContacts)
         {
             throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
         }
@@ -146,7 +154,7 @@ internal static unsafe class MujocoContacts
     {
         var header = (DataHeader*)data;
         var ncon = header->Ncon;
-        if (ncon < 0 || ncon > 500)
+        if (ncon < 0 || ncon > MaxPlausibleContacts)
         {
             throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
         }
@@ -235,7 +243,7 @@ internal static unsafe class MujocoContacts
     {
         var header = (DataHeader*)data;
         var ncon = header->Ncon;
-        if (ncon < 0 || ncon > 500)
+        if (ncon < 0 || ncon > MaxPlausibleContacts)
         {
             throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
         }
@@ -259,7 +267,7 @@ internal static unsafe class MujocoContacts
     {
         var header = (DataHeader*)data;
         var ncon = header->Ncon;
-        if (ncon < 0 || ncon > 500)
+        if (ncon < 0 || ncon > MaxPlausibleContacts)
         {
             throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
         }

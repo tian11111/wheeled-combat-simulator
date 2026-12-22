@@ -46,7 +46,7 @@ public sealed class MujocoPhysicsBackendFactory : IPhysicsBackendFactory
         var latScale = isV2 ? physics.WheelLateralFrictionScale : null;
 
         var condim = slideScale is not null ? 3 : 0;
-        var baseSlide = isV2 ? 6.0 : 5.0;
+        var baseSlide = isV2 ? WheelContactOptions.DefaultV2LongSlide : WheelContactOptions.DefaultV1Slide;
         var slide = slideScale is { } s ? baseSlide * s : 0.0;
         var lateralSlide = latScale is { } l ? WheelContactOptions.DefaultV2LateralSlide * l : 0.0;
 

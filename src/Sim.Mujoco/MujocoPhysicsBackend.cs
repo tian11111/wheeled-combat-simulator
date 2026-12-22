@@ -165,9 +165,10 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         SetControls(_context.Them, 4, controls);
         MujocoNative.WriteCtrl(_model, _data, controls);
         var robotsTouched = false;
+        var isEnhanced = _isV2 || _hasAnyCollisionPack;
         var anyAnisotropic = _usMeta.UseAnisotropicWheelContact || _themMeta.UseAnisotropicWheelContact;
         var lateralSlide = _wheelContact.ResolvedLateralSlide(anyAnisotropic);
-        var (_, longSlide, _, _) = _wheelContact.Resolved(anyAnisotropic);
+        var (_, longSlide, _, _) = _wheelContact.Resolved(isEnhanced);
         // 子步数 × 子步长 = 一个裁判 tick(MujocoModel.SubstepsPerTick=25, 0.002 s/步,
         // MujocoTimebaseTests 钉住 25×0.002 == 0.05)。09-29 曾出现 SubstepsPerTick
         // 未随 MjcTimestep 同步、每 tick 只积分 0.02 s 的慢动作回归。
@@ -255,7 +256,19 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         ApplyCommandLatency(robot);
         var cmdV = robot.CmdV;
         var cmdW = robot.CmdW;
-        if (Math.Abs(cmdV) <= 0.02 && Math.Abs(cmdW) > 0)
+        if (_isV2 || _hasAnyCollisionPack)
+        {
+            // v2 / 碰撞包: 在 |cmdV| ∈ [0, 0.06] m/s 上用 C1 smoothstep 连续过渡原地转向补偿，消除 0.02 m/s 处硬阶跃。
+            const double turnSmoothBand = 0.06;
+            if (Math.Abs(cmdW) > 0 && _inPlaceTurnCompensation != 1.0)
+            {
+                var u = Math.Clamp(Math.Abs(cmdV) / turnSmoothBand, 0.0, 1.0);
+                var smooth = u * u * (3.0 - 2.0 * u);
+                var scale = 1.0 + (_inPlaceTurnCompensation - 1.0) * (1.0 - smooth);
+                cmdW *= scale;
+            }
+        }
+        else if (Math.Abs(cmdV) <= 0.02 && Math.Abs(cmdW) > 0)
         {
             cmdW *= _inPlaceTurnCompensation;
         }

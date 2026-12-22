@@ -19,13 +19,16 @@ namespace Sim.Tests;
 public class MujocoWheelSolrefTests
 {
     private const string WheelSolrefLiteral = "solref=\"0.02 1\"/>";
+    private const string WheelSolrefV2Default = "solref=\"0.005 1\"/>";
     private const string WheelSolrefInjected = "solref=\"0.008 1\"/>";
 
     /// <summary>v2 默认路径身份历史：
     /// - 2026-10-03 M1 轮 solref 注入点（各向同性 f6）：<c>6ce51b19c37045f21f20a15affcb80212d929cb186cd7f143ffdf74d60a83496</c>；
-    /// - 2026-12-17 包 2 v2 轮-地各向异性接触帧对齐（<c>DefaultV2LateralSlide=0.60</c>，XML 逐字节不变、
-    ///   模型身份哈希附加 <c>|aniso-lat=0.6</c> 防止与旧各向同性回放静默失配，v1 哈希逐位不变）：本常量。</summary>
-    private const string V2ModelSha256 = "2d69e775141dbe650a9e2eaf98d8778284a70c868a96257c4c19779a2759a5cb";
+    /// - 2026-12-17 包 2 v2 轮-地各向异性接触帧对齐（<c>DefaultV2LateralSlide=0.60</c>，附加 <c>|aniso-lat=0.6</c>）：
+    ///   <c>2d69e775141dbe650a9e2eaf98d8778284a70c868a96257c4c19779a2759a5cb</c>；
+    /// - 2026-12-22 接触真实性升级（轮本体 0.9 隔离 + 3 级 priority + 块 condim=4/BLOCK_MU_K=0.5 +
+    ///   solref=0.005 + WheelArmatureV2=0.0005 + pyramidal 锥 + |aniso-long=1.5|aniso-lat=0.55）：本常量。</summary>
+    private const string V2ModelSha256 = "9f5d8691a57fb781aae2874e125d20fb1cf1575234a4a6c8c2a0530cf5b7d239";
 
     // ---------- 场景/上下文组装(与 MujocoVehicleMeshTests 同型) ----------
 
@@ -98,8 +101,7 @@ public class MujocoWheelSolrefTests
     [Fact]
     public void DefaultPath_WheelSolrefStaysTheHistoricalLiteralByteForByte()
     {
-        // v1 与 v2: 不传 wheelContact、显式 default、显式 SolRefTimeconst=0.02 三条
-        // 生成路径必须产出同一份 XML(逐字节)与同一哈希 —— 未注入 ⇒ 字节不变。
+        // v1 仍冻结历史字面量 0.02；v2 自 2026-12-22 接触真实性升级起默认收紧为 0.005。
         var v1Context = Context(V1Scenario());
         var v1Plain = MujocoModel.Generate(v1Context);
         var v1Off = MujocoModel.Generate(v1Context, Array.Empty<MujocoMeshAsset>(), default);
@@ -113,14 +115,17 @@ public class MujocoWheelSolrefTests
         var v2Plain = MujocoModel.Generate(v2Context);
         var v2Off = MujocoModel.Generate(v2Context, MujocoMeshAssets.Load(), default);
         var v2Explicit = MujocoModel.Generate(v2Context, MujocoMeshAssets.Load(),
+            new WheelContactOptions { SolRefTimeconst = 0.005 });
+        var v2OldSoft = MujocoModel.Generate(v2Context, MujocoMeshAssets.Load(),
             new WheelContactOptions { SolRefTimeconst = 0.02 });
         Assert.Equal(v2Plain.Xml, v2Off.Xml);
         Assert.Equal(v2Plain.Sha256, v2Off.Sha256);
         Assert.Equal(v2Plain.Xml, v2Explicit.Xml);
+        Assert.NotEqual(v2Plain.Xml, v2OldSoft.Xml);
 
-        // 8 个轮 geom(2 车 × 4 轮)各写一次历史字面量; default class 的 0.008 不受影响。
+        // 8 个轮 geom(2 车 × 4 轮): v1=0.02, v2=0.005; default class 的 0.008 不受影响。
         Assert.Equal(8, CountOf(v1Plain.Xml, WheelSolrefLiteral));
-        Assert.Equal(8, CountOf(v2Plain.Xml, WheelSolrefLiteral));
+        Assert.Equal(8, CountOf(v2Plain.Xml, WheelSolrefV2Default));
         Assert.Equal(1, CountOf(v2Plain.Xml, "solref=\"0.008 1\" solimp="));
     }
 
@@ -149,15 +154,15 @@ public class MujocoWheelSolrefTests
         var v2Default = MujocoModel.Generate(v2Context);
         var v2Injected = MujocoModel.Generate(v2Context, MujocoMeshAssets.Load(),
             new WheelContactOptions { SolRefTimeconst = 0.008 });
-        Assert.Equal(v2Default.Xml.Replace(WheelSolrefLiteral, WheelSolrefInjected), v2Injected.Xml);
+        Assert.Equal(v2Default.Xml.Replace(WheelSolrefV2Default, WheelSolrefInjected), v2Injected.Xml);
         Assert.NotEqual(v2Default.Sha256, v2Injected.Sha256);
 
-        // 注入态结构不变: 8 个轮 geom + default class 仍在; 摩擦三元组不动(v2 f6)。
+        // 注入态结构不变: 8 个轮 geom + default class 仍在; 轮本体非地面摩擦(0.9)不动。
         Assert.Equal(8, CountOf(v2Injected.Xml, WheelSolrefInjected));
-        Assert.Equal(0, CountOf(v2Injected.Xml, WheelSolrefLiteral));
+        Assert.Equal(0, CountOf(v2Injected.Xml, WheelSolrefV2Default));
         Assert.Equal(1, CountOf(v2Injected.Xml, "solref=\"0.008 1\" solimp="));
-        Assert.Equal(CountOf(v2Default.Xml, "friction=\"6 0.02 0.002\""),
-            CountOf(v2Injected.Xml, "friction=\"6 0.02 0.002\""));
+        Assert.Equal(CountOf(v2Default.Xml, "friction=\"0.9 0.01 0.002\""),
+            CountOf(v2Injected.Xml, "friction=\"0.9 0.01 0.002\""));
 
         // 稳定域守卫: 锚点/次选都必须满足 timeconst ≥ 2×timestep(MujocoModel 注释
         // 的显式稳定域) —— timestep 若再上调而不复核 solref 锚点, 这里先红。

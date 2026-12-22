@@ -65,7 +65,7 @@ internal readonly record struct WheelContactOptions
     /// <summary>接触维度: 0=未设置(取标定默认 3), 3=切向滑动, 4=+扭转, 6=+扭转+滚动。</summary>
     public int Condim { get; init; }
 
-    /// <summary>滑动摩擦系数(未设置取每模型标定值 v1 5.0 / v2 6.0)。</summary>
+    /// <summary>滑动摩擦系数(未设置取每模型标定值 v1 5.0 / v2 默认 <see cref="DefaultV2LongSlide"/>)。</summary>
     public double Slide { get; init; }
 
     /// <summary>扭转摩擦(未设置取 0.02; condim≥4 才有效)。</summary>
@@ -75,56 +75,66 @@ internal readonly record struct WheelContactOptions
     public double Roll { get; init; }
 
     /// <summary>
-    /// 轮 geom 接触 solref timeconst(s): **0=未设置(取现行历史字面量 0.02, MJCF
-    /// 逐字节不变), &gt;0=按注入值写 <c>solref="{N(t)} 1"</c>**(solref 第二参数
-    /// damping ratio 恒 1, 与现行字面量一致)。
-    /// 2026-10-03 M1 v2 轮软接触注入点: 轮 geom 的 0.02 是整车 19–35mm 级穿透的
-    /// 共同根因(轮-块/轮-车/轮-地接触按 solmix 平均取 0.02 与 0.008 的折中, 软于
-    /// 其余全部 geom)。注入锚点 = 模型 default class 既有标定值 0.008
-    /// (<see cref="MujocoModel.Header"/> 的 <c>&lt;default&gt;</c>, 全部非轮 geom
-    /// 的实际生效值), 稳定域 timeconst ≥ 2×timestep(0.002×2,
-    /// <see cref="MujocoModel.MjcTimestep"/>)。
-    /// **探针实测(tmp/mjpenprobe full+extra, 须回填的推断目标 ≤10mm 如实记录)**:
-    /// 0.008 —— v2 FSM 陷地 -34.1→-19.0mm/台沿 -29.2→-2.8mm, 出生踢跳 -8.1→-2.8mm,
-    /// 但平台对撞 车-车**反而变深**(0.5/1.0 boost 达 -32.5/-40.6mm, 基线 -20.4mm);
-    /// 0.005 —— FSM 整场全部轮类残余 ≤6.4mm、围栏/台沿 ≤7.2mm、150 种子出生零穿透,
-    /// 双车对挤最坏 us-块 -27.1mm、对撞 车-车 -27.3mm 仍 >10mm(工程最坏用例未达
-    /// 推断目标)。默认(0.02)本轮不动; 翻默认须先重跑 10-02 域标定并拍板。
-    /// **与摩擦三元组相互独立**: 只注入本字段时 Condim=0 ⇒ 摩擦仍取每模型标定默认,
-    /// 单变量对照成立。显式注入会改变 v1/v2 模型哈希 ⇒ 该注入态下旧 MuJoCo
-    /// 回放/checkpoint 失配; 未注入(0)时哈希逐位不变。
+    /// 轮 geom 接触 solref timeconst(s): **0=未设置(v1 取历史字面量 0.02 逐字节不变，
+    /// v2 / 碰撞包取 <see cref="DefaultV2WheelSolrefTimeconst"/> = 0.005), &gt;0=按注入值写
+    /// <c>solref="{N(t)} 1"</c>**(damping ratio 恒 1)。
+    /// 稳定域 timeconst ≥ 2×timestep(0.002×2 = 0.004, <see cref="MujocoModel.MjcTimestep"/>)。
     /// </summary>
     public double SolRefTimeconst { get; init; }
 
     /// <summary>
     /// 驱动轮-地侧向滑动摩擦系数 μ_lat（各向异性接触帧对齐用）：
     /// <list type="bullet">
-    /// <item>0（默认）= 按模型默认（v1 禁用保持逐位不变；v2 取工程初值 <see cref="DefaultV2LateralSlide"/>）。</item>
+    /// <item>0（默认）= 按模型默认（v1 禁用保持逐位不变；v2 / 碰撞包取 <see cref="DefaultV2LateralSlide"/>）。</item>
     /// <item>&gt; 0 = 显式启用各向异性接触对齐并取该侧向摩擦系数（探针/扫描用）。</item>
     /// <item>&lt; 0 = 显式禁用各向异性对齐（回退各向同性对照组）。</item>
     /// </list>
     /// </summary>
     public double LateralSlide { get; init; }
 
+    /// <summary>v1 默认各向同性轮-地滑动摩擦（历史冻结值，保持 V1ModelSha256 逐位不变）。</summary>
+    internal const double DefaultV1Slide = 5.0;
+
     /// <summary>
-    /// v2 默认侧向滑动摩擦（2026-12-17 包 2 工程初值，无真机标定锚点，不晋升 fidelity.json）：
-    /// 配合原生 pyramidal 摩擦锥与每子步轮-地接触帧对齐，满 duty 稳态偏航 2.557 rad/s
-    /// （贴近实车锚点 ~2.4 rad/s）、四航向极差 0.000 rad/s、2 s 推块 0.544 m，
-    /// 且 7/7 种子（含 seed42）双默认 FSM 均稳定登台并产出真实 BlockScore。
+    /// v2 / 碰撞包轮 geom XML 本体滑动摩擦（启用各向异性轮-地接触时写入）：
+    /// 仅作用于非地面接触（轮-对手底盘/轮-围栏），避免驱动高摩擦污染碰撞；
+    /// 轮-可行驶面接触在 <see cref="MujocoContacts.AlignAnisotropicWheelContacts"/> 中覆写。
     /// </summary>
-    internal const double DefaultV2LateralSlide = 0.60;
+    internal const double DefaultV2WheelGeomSlide = 0.9;
+
+    /// <summary>
+    /// v2 / 碰撞包默认轮-地纵向滑动摩擦 μ_long（2026-12-22 pyramidal 摩擦锥 + impratio=1 + solref=0.005
+    /// + WheelArmatureV2=0.0005 工程初值，无真机标定锚点，不晋升 fidelity.json）：
+    /// 隔离非地面接触(轮本体 0.9)并启用 3 级 priority，同时严守 ≤10% 仿真吞吐门禁。
+    /// </summary>
+    internal const double DefaultV2LongSlide = 1.5;
+
+    /// <summary>
+    /// v2 / 碰撞包默认轮-地侧向滑动摩擦 μ_lat（2026-12-22 pyramidal 摩擦锥 + impratio=1 + solref=0.005
+    /// + WheelArmatureV2=0.0005 工程初值，无真机标定锚点，不晋升 fidelity.json）。
+    /// </summary>
+    internal const double DefaultV2LateralSlide = 0.55;
+
+    /// <summary>v2 / 碰撞包默认轮 geom 接触 solref timeconst(s)（满足 ≥ 2×MjcTimestep = 0.004）。</summary>
+    internal const double DefaultV2WheelSolrefTimeconst = 0.005;
 
     /// <summary>解析为实际生效的侧向滑动摩擦；null 表示禁用各向异性接触对齐。</summary>
-    internal double? ResolvedLateralSlide(bool isV2)
+    internal double? ResolvedLateralSlide(bool isEnhanced)
         => LateralSlide < 0
             ? null
             : LateralSlide > 0
                 ? LateralSlide
-                : (isV2 ? DefaultV2LateralSlide : null);
+                : (isEnhanced ? DefaultV2LateralSlide : null);
+
+    /// <summary>解析为实际生效的轮 geom 接触 solref timeconst(s)。</summary>
+    internal double ResolvedSolRefTimeconst(bool isEnhanced)
+        => SolRefTimeconst > 0
+            ? SolRefTimeconst
+            : (isEnhanced ? DefaultV2WheelSolrefTimeconst : MujocoModel.WheelSolrefTimeconstLiteral);
 
     /// <summary>解析为实际生效值: Condim=0(未设置) ⇒ 取每模型标定默认。</summary>
-    internal (int Condim, double Slide, double Spin, double Roll) Resolved(bool isV2)
+    internal (int Condim, double Slide, double Spin, double Roll) Resolved(bool isEnhanced)
         => Condim == 0
-            ? (3, isV2 ? 6.0 : 5.0, 0.02, 0.002)
+            ? (3, isEnhanced ? DefaultV2LongSlide : DefaultV1Slide, 0.02, 0.002)
             : (Condim, Slide, Spin, Roll);
 }

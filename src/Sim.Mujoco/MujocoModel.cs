@@ -97,6 +97,12 @@ internal static class MujocoModel
     // v1 的"原点在车体中心 + 轮轴下移 0.04 + 抬升 0.02"只在 v1 分支保留。
     /// <summary>胎皮外径实测 0.064899–0.064990(四轮), 取名义半径 0.0325 m。</summary>
     internal const double WheelRadiusV2 = 0.0325;
+    /// <summary>
+    /// 2342 减速电机(67.5:1)折算到输出轴的转子反射惯量 armature(kg·m²)：
+    /// 仅用于 v2 与碰撞包轮关节(v1 逐字节不变)，消除 30g 轮子相对 3.5kg 车身的 233:1 质量比微抖，
+    /// 使椭圆摩擦锥 + impratio=10 + solref=0.005 在物理摩擦(μ_long=1.5)下稳定输出原地转向权限。
+    /// </summary>
+    internal const double WheelArmatureV2 = 0.0005;
     /// <summary>胎宽实测 0.0290, 半宽 0.0145。</summary>
     internal const double WheelHalfWidthV2 = 0.0145;
     internal const double WheelMassV2 = 0.03;
@@ -199,6 +205,7 @@ internal static class MujocoModel
         }
         var field = context.Scenario.Field;
         var isV2 = IsV2(context);
+        var isEnhanced = isV2;
         var used = isV2 ? assets : Array.Empty<MujocoMeshAsset>();
         if (isV2)
         {
@@ -210,8 +217,9 @@ internal static class MujocoModel
                 }
             }
         }
+        var expandedSize = context.Blocks.Count > 3;
         var sb = new StringBuilder(8192);
-        Header(sb, isV2);
+        Header(sb, isV2, expandedSize ? 4000 : 2000, expandedSize ? 1000 : 500);
         if (isV2)
         {
             sb.Append("<asset>");
@@ -234,12 +242,14 @@ internal static class MujocoModel
             Robot(sb, context.Us, context.Field, wheelContact);
             Robot(sb, context.Them, context.Field, wheelContact);
         }
-        Blocks(sb, context);
+        Blocks(sb, context, isEnhanced);
         sb.Append("</worldbody>");
         Actuators(sb);
         sb.Append("</mujoco>");
         var xml = sb.ToString();
-        return (xml, used, Hash(xml, used, wheelContact.ResolvedLateralSlide(isV2)));
+        var lateralSlide = wheelContact.ResolvedLateralSlide(isEnhanced);
+        var (_, longSlide, _, _) = wheelContact.Resolved(isEnhanced);
+        return (xml, used, Hash(xml, used, lateralSlide is not null ? longSlide : null, lateralSlide));
     }
 
     /// <summary>
@@ -279,7 +289,7 @@ internal static class MujocoModel
         }
 
         var sb = new StringBuilder(16384);
-        Header(sb, isV2);
+        Header(sb, isV2, njmax: 4000, nconmax: 1000);
         sb.Append("<asset>");
         if (needsDefaultMeshes)
         {
@@ -324,13 +334,16 @@ internal static class MujocoModel
                 metas[i] = DefaultRoleMeta(context, roles[i].Role);
             }
         }
-        Blocks(sb, context);
+        Blocks(sb, context, isEnhancedPhysics: true);
         sb.Append("</worldbody>");
         Actuators(sb, metas[0], metas[1]);
         sb.Append("</mujoco>");
         var xml = sb.ToString();
         // 碰撞包角色按 v2 轮-地接触口径(各向异性侧向摩擦默认开启)。
-        return new GeneratedModel(xml, assets, Hash(xml, assets, wheelContact.ResolvedLateralSlide(true)),
+        var lateralSlide = wheelContact.ResolvedLateralSlide(true);
+        var (_, longSlide, _, _) = wheelContact.Resolved(true);
+        return new GeneratedModel(xml, assets,
+            Hash(xml, assets, lateralSlide is not null ? longSlide : null, lateralSlide),
             metas[0], metas[1], true);
     }
 
@@ -373,6 +386,11 @@ internal static class MujocoModel
                 .Append(N(hullMass * spec.MassFraction / fractionSum)).Append('"');
             if (spec.Friction is { Length: 3 } friction)
             {
+                if (string.Equals(spec.Role, "shovel", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 3 级 priority 架构: 2=碰撞包低摩擦铲面, 避免被底盘(0.85)/块(0.5)/台面(1.0) max() 吞没。
+                    sb.Append(" priority=\"2\"");
+                }
                 sb.Append(" friction=\"").Append(N(friction[0])).Append(' ').Append(N(friction[1]))
                     .Append(' ').Append(N(friction[2])).Append('"');
             }
@@ -410,16 +428,18 @@ internal static class MujocoModel
         ("rear_shovel", MujocoMeshAssets.RearShovel),
     ];
 
-    private static void Header(StringBuilder sb, bool isV2)
+    private static void Header(StringBuilder sb, bool isV2, int njmax, int nconmax)
     {
         // timestep 必须与 C# 子步循环同源(MjcTimestep): 09-29 只改这里的字面量
         // 曾造成 XML 0.002 / C# 0.005×10 的二次失配(每 tick 只积分 0.02 s)。
-        // N(0.002) 的序列化字节未变; 2026-09-30 批2 执行器真值标定后 v1/v2 模型
-        // 哈希已随之变更(守卫 V1ModelSha256 同步), 不再与 2dd61d9 时代相同。
+        // v1 默认路径(3 块)输出逐字节冻结以守卫 V1ModelSha256。
+        // v2 与碰撞包保持默认 pyramidal 摩擦锥 + impratio=1(经实测与 elliptic+impratio=10 对比，
+        // 搭配 WheelArmatureV2 + solref=0.005 + 3 级 priority 即可收口物理 μ_long 且满足 ≤10% 吞吐门禁)。
         sb.Append("<mujoco model=\"").Append(isV2 ? PhysicsSpec.MujocoModelV2 : PhysicsSpec.MujocoModelV1)
             .Append("\"><compiler angle=\"radian\"/><option timestep=\"").Append(N(MjcTimestep))
             .Append("\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\"/>")
-            .Append("<size njmax=\"2000\" nconmax=\"500\"/><default><geom friction=\"0.85 0.01 0.002\" solref=\"0.008 1\" solimp=\"0.95 0.99 0.001\"/></default>");
+            .Append("<size njmax=\"").Append(njmax).Append("\" nconmax=\"").Append(nconmax)
+            .Append("\"/><default><geom friction=\"0.85 0.01 0.002\" solref=\"0.008 1\" solimp=\"0.95 0.99 0.001\"/></default>");
     }
 
     private static void Arena(StringBuilder sb, FieldParams field, FieldModel model)
@@ -453,9 +473,11 @@ internal static class MujocoModel
         sb.Append("</body>");
     }
 
-    private static void Blocks(StringBuilder sb, PhysicsBackendContext context)
+    private static void Blocks(StringBuilder sb, PhysicsBackendContext context, bool isEnhancedPhysics)
     {
         var field = context.Scenario.Field;
+        var rawMu = context.Parameters.BlockMuK;
+        var blockMu = double.IsFinite(rawMu) && rawMu > 0 ? Math.Clamp(rawMu, 0.05, 2.0) : 0.5;
         for (var i = 0; i < context.Blocks.Count; i++)
         {
             var b = context.Blocks[i];
@@ -465,7 +487,17 @@ internal static class MujocoModel
                 .Append("\"><freejoint name=\"block_joint_").Append(i).Append("\"/>");
             sb.Append("<geom name=\"block_geom_").Append(i).Append("\" type=\"box\" size=\"")
                 .Append(N(field.BlockSize / 2)).Append(' ').Append(N(field.BlockSize / 2)).Append(' ')
-                .Append(N(field.BlockSize / 2)).Append("\" mass=\"0.3\" friction=\"0.6 0.01 0.002\"/>");
+                .Append(N(field.BlockSize / 2));
+            if (isEnhancedPhysics)
+            {
+                // 3 级 priority 架构: 1=能量块(启用 condim=4 扭转摩擦并接入 BLOCK_MU_K, 避免被台面 1.0 max() 吞没)。
+                sb.Append("\" mass=\"0.3\" condim=\"4\" priority=\"1\" friction=\"")
+                    .Append(N(blockMu)).Append(" 0.01 0.002\"/>");
+            }
+            else
+            {
+                sb.Append("\" mass=\"0.3\" friction=\"0.6 0.01 0.002\"/>");
+            }
             sb.Append("</body>");
         }
     }
@@ -512,9 +544,10 @@ internal static class MujocoModel
     /// <summary>
     /// ModelSha256 = SHA256( xml ‖ 各资产[按名字升序: 名字 ‖ 8 字节小端长度 ‖ 字节] ‖ 可选各向异性标签 )。
     /// 无资产且未启用各向异性接触(v1 默认路径)时退化为 SHA256(xml), v1 的既有哈希因此逐位不变。
-    /// v2 默认启用轮-地各向异性侧向摩擦时把 "|aniso-lat=…" 纳入身份哈希, 避免与旧各向同性回放静默失配。
+    /// 各向异性轮-地接触开启时 XML 轮体只写非地面摩擦(0.9), 因此同时把 "|aniso-long=…|aniso-lat=…"
+    /// 纳入身份哈希, 确保 DR 缩放 WheelSlideFrictionScale 或注入 Slide 必然变更模型身份。
     /// </summary>
-    private static string Hash(string xml, IReadOnlyList<MujocoMeshAsset> assets, double? lateralSlide)
+    private static string Hash(string xml, IReadOnlyList<MujocoMeshAsset> assets, double? longSlide, double? lateralSlide)
     {
         var payload = Encoding.UTF8.GetBytes(xml);
         if (assets.Count == 0 && lateralSlide is null)
@@ -534,7 +567,7 @@ internal static class MujocoModel
         }
         if (lateralSlide is double lat)
         {
-            var tag = Encoding.UTF8.GetBytes($"|aniso-lat={N(lat)}");
+            var tag = Encoding.UTF8.GetBytes($"|aniso-long={N(longSlide!.Value)}|aniso-lat={N(lat)}");
             sha.TransformBlock(tag, 0, tag.Length, null, 0);
         }
         sha.TransformFinalBlock([], 0, 0);
@@ -633,30 +666,35 @@ internal static class MujocoModel
         sb.Append("<body name=\"wheel_body_").Append(name).Append("\" pos=\"")
             .Append(N(x)).Append(' ').Append(N(y)).Append(' ').Append(N(localZ)).Append("\">");
         sb.Append("<joint name=\"wheel_").Append(name)
-            .Append("\" type=\"hinge\" axis=\"0 1 0\" damping=\"0.02\"/>");
+            .Append("\" type=\"hinge\" axis=\"0 1 0\" damping=\"0.02\"");
+        if (isV2)
+        {
+            sb.Append(" armature=\"").Append(N(WheelArmatureV2)).Append('"');
+        }
+        sb.Append("/>");
         sb.Append("<geom name=\"wheel_geom_").Append(name)
             .Append("\" type=\"cylinder\" euler=\"1.5707963267948966 0 0\" size=\"")
             .Append(N(radius)).Append(' ').Append(N(halfWidth))
             .Append("\" mass=\"").Append(N(mass));
-        var (condim, slide, spin, roll) = (wheelContact ?? default).Resolved(isV2);
+        var opts = wheelContact ?? default;
+        var (condim, slide, spin, roll) = opts.Resolved(isV2);
         if (condim != 3)
         {
             sb.Append("\" condim=\"").Append(condim);
         }
-        // solref 注入点(2026-10-03 M1): 未设置(0) ⇒ 历史字面量 "0.02 1"
-        // (逐字节不变); 设置 ⇒ "{N(t)} 1"(damping ratio 恒 1, 取值域
-        // timeconst ≥ 2×MjcTimestep 见 WheelContactOptions.SolRefTimeconst)。
-        var solrefTimeconst = (wheelContact ?? default).SolRefTimeconst;
-        sb.Append("\" friction=\"").Append(N(slide)).Append(' ').Append(N(spin))
-            .Append(' ').Append(N(roll)).Append("\" solref=\"");
-        if (solrefTimeconst > 0)
+        var useAnisotropic = isV2 && opts.ResolvedLateralSlide(isEnhanced: true) is not null;
+        if (useAnisotropic)
         {
-            sb.Append(N(solrefTimeconst)).Append(" 1\"/>");
+            // 隔离非地面接触: 轮 XML 本体仅写合理橡胶摩擦(0.9), 轮-地驱动各向异性摩擦由每子步 AlignAnisotropicWheelContacts 覆写。
+            sb.Append("\" friction=\"").Append(N(WheelContactOptions.DefaultV2WheelGeomSlide)).Append(" 0.01 0.002\" solref=\"");
         }
         else
         {
-            sb.Append(N(WheelSolrefTimeconstLiteral)).Append(" 1\"/>");
+            sb.Append("\" friction=\"").Append(N(slide)).Append(' ').Append(N(spin))
+                .Append(' ').Append(N(roll)).Append("\" solref=\"");
         }
+        var solrefTimeconst = opts.ResolvedSolRefTimeconst(isV2);
+        sb.Append(N(solrefTimeconst)).Append(" 1\"/>");
         sb.Append("</body>");
     }
 

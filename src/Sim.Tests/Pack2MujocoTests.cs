@@ -108,8 +108,8 @@ public class Pack2MujocoTests(ITestOutputHelper output)
             output.WriteLine($"  g=({c.Geom0},{c.Geom1}) n=({c.Nx:F4},{c.Ny:F4},{c.Nz:F4}) "
                 + $"t1=({c.T1x:F3},{c.T1y:F3},{c.T1z:F3}) f=({c.F0:F3},{c.F1:F3},{c.F2:F4})");
             Assert.True(Math.Abs(c.Nz) > 0.98, $"法向应垂直台面，实际 Nz={c.Nz}");
-            Assert.Equal(6.0, c.F0, 6);
-            Assert.Equal(6.0, c.F1, 6);
+            Assert.Equal(WheelContactOptions.DefaultV2LongSlide, c.F0, 6);
+            Assert.Equal(WheelContactOptions.DefaultV2LongSlide, c.F1, 6);
             Assert.Equal(0.02, c.F2, 6);
             var nt1 = c.Nx * c.T1x + c.Ny * c.T1y + c.Nz * c.T1z;
             var nt2 = c.Nx * c.T2x + c.Ny * c.T2y + c.Nz * c.T2z;
