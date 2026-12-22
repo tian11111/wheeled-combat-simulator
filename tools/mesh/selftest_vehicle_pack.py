@@ -197,7 +197,78 @@ def main() -> int:
         hull_names = [h["name"] for h in col_manifest["hulls"]]
         assert len(hull_names) == 2 and len(set(hull_names)) == 2 and all(hull_names)
 
-    # 8. SolidWorks 导出辅助脚本: 平移与非对称 90° Z 旋转矩阵转置验证 + --help
+        # 8. --stl 入口: 单件二进制 STL + 显式 wheels(含 mass) + --concave-slices 分层凸切
+        def box_tris(x0, x1, y0, y1, z0, z1):
+            v = np.array([(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)], dtype=np.float64)
+            f = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+                 (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+            return np.array([[v[a], v[b], v[c]] for a, b, c in f], dtype=np.float64)
+
+        def write_bin_stl(path: Path, tris: np.ndarray) -> None:
+            buf = bytearray(b"selftest".ljust(80, b" ") + struct.pack("<I", len(tris)))
+            for t in tris:
+                buf += struct.pack("<3f", 0.0, 0.0, 1.0)
+                for pt in t:
+                    buf += struct.pack("<3f", *pt.astype(np.float32))
+                buf += struct.pack("<H", 0)
+            path.write_bytes(bytes(buf))
+
+        def write_ascii_stl(path: Path, tris: np.ndarray) -> None:
+            out = ["solid box"]
+            for t in tris:
+                out.append("  facet normal 0 0 1")
+                out.append("    outer loop")
+                for pt in t:
+                    out.append(f"      vertex {pt[0]:.6f} {pt[1]:.6f} {pt[2]:.6f}")
+                out.append("    endloop")
+                out.append("  endfacet")
+            out.append("endsolid box")
+            path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+        stl_cfg = root / "stl-config.json"
+        stl_cfg.write_text(json.dumps({
+            "wheels": {
+                "front_left":  {"x": 0.07, "y": 0.11, "z": 0.0, "radius": 0.0325, "halfWidth": 0.0145, "mass": 0.032},
+                "front_right": {"x": 0.07, "y": -0.11, "z": 0.0, "radius": 0.0325, "halfWidth": 0.0145, "mass": 0.032},
+                "rear_left":   {"x": -0.07, "y": 0.11, "z": 0.0, "radius": 0.0325, "halfWidth": 0.0145, "mass": 0.032},
+                "rear_right":  {"x": -0.07, "y": -0.11, "z": 0.0, "radius": 0.0325, "halfWidth": 0.0145, "mass": 0.032},
+            },
+        }), encoding="utf-8")
+        body_tris = box_tris(-0.10, 0.12, -0.09, 0.09, -0.025, 0.065)
+        bin_stl = root / "single_body.stl"
+        write_bin_stl(bin_stl, body_tris)
+        stl_bin_out = root / "out-stl-bin"
+        res_sb = run_cli("--stl", str(bin_stl), "--config", str(stl_cfg), "--concave-slices", "3",
+                         "--pack-id", "test-stl-bin", "--out", str(stl_bin_out))
+        assert res_sb.returncode == 0, f"二进制 --stl 构建失败:\n{res_sb.stdout}\n{res_sb.stderr}"
+        sb_manifest = json.loads((stl_bin_out / "vehicle-pack.json").read_text(encoding="utf-8"))
+        assert len(sb_manifest["hulls"]) == 3
+        assert abs(sb_manifest["wheels"][0]["mass"] - 0.032) < 1e-6
+
+        # 9. --stl 入口: 单件 ASCII STL
+        ascii_stl = root / "single_ascii.stl"
+        write_ascii_stl(ascii_stl, body_tris)
+        stl_asc_out = root / "out-stl-ascii"
+        res_sa = run_cli("--stl", str(ascii_stl), "--config", str(stl_cfg), "--no-coacd",
+                         "--pack-id", "test-stl-ascii", "--out", str(stl_asc_out))
+        assert res_sa.returncode == 0, f"ASCII --stl 构建失败:\n{res_sa.stdout}\n{res_sa.stderr}"
+        assert (stl_asc_out / "vehicle-pack.json").is_file()
+
+        # 10. --stl 入口: 多文件目录自动识别轮子并剔除
+        stl_dir = root / "stl-dir"
+        stl_dir.mkdir()
+        write_bin_stl(stl_dir / "chassis.stl", box_tris(-0.10, 0.09, -0.09, 0.09, -0.022, 0.05))
+        write_bin_stl(stl_dir / "wheel_fl.stl", box_tris(0.055, 0.085, 0.10, 0.128, -0.0325, 0.0325))
+        write_bin_stl(stl_dir / "wheel_fr.stl", box_tris(0.055, 0.085, -0.128, -0.10, -0.0325, 0.0325))
+        write_bin_stl(stl_dir / "wheel_rl.stl", box_tris(-0.085, -0.055, 0.10, 0.128, -0.0325, 0.0325))
+        write_bin_stl(stl_dir / "wheel_rr.stl", box_tris(-0.085, -0.055, -0.128, -0.10, -0.0325, 0.0325))
+        stl_dir_out = root / "out-stl-dir"
+        res_sd = run_cli("--stl", str(stl_dir), "--pack-id", "test-stl-dir", "--out", str(stl_dir_out))
+        assert res_sd.returncode == 0, f"目录 --stl 构建失败:\n{res_sd.stdout}\n{res_sd.stderr}"
+        sd_manifest = json.loads((stl_dir_out / "vehicle-pack.json").read_text(encoding="utf-8"))
+        assert len(sd_manifest["hulls"]) == 1 and len(sd_manifest["wheels"]) == 4
+
+    # 11. SolidWorks 导出辅助脚本: 平移与非对称 90° Z 旋转矩阵转置验证 + --help
     mat = sw_export.sw_array_to_matrix4x4([1, 0, 0, 0, 1, 0, 0, 0, 1, 0.1, -0.2, 0.3, 1.0, 0, 0, 0])
     assert mat == [1.0, 0.0, 0.0, 0.1, 0.0, 1.0, 0.0, -0.2, 0.0, 0.0, 1.0, 0.3, 0.0, 0.0, 0.0, 1.0]
     rot90 = sw_export.sw_array_to_matrix4x4([0, 1, 0, -1, 0, 0, 0, 0, 1, 0.1, -0.2, 0.3, 1.0, 0, 0, 0])
@@ -207,7 +278,7 @@ def main() -> int:
                              capture_output=True, text=True)
     assert sw_help.returncode == 0
 
-    print("[selftest] PASS: presets --check, OBJ+GLB pack build, no-coacd notice, caps/dedup & SolidWorks rotation transpose")
+    print("[selftest] PASS: presets --check, OBJ+GLB+STL(bin/ascii/dir)+slices, no-coacd notice, caps/dedup & SolidWorks rotation transpose")
     return 0
 
 

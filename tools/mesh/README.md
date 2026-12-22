@@ -103,30 +103,35 @@ v1(`wushu-mjcf-v1`)生成路径不使用资产, 身份不受影响。
 | `wedge-low` | 工程对照车：贴地低摩擦斜楔前铲 + 紧凑低重心底盘 + 侧裙板 | 4 | 3.5 kg |
 | `scoop-wide` | 工程对照车：多片凹弧铲槽 + 加宽双侧护板（结构参考 2027 铲2型） | 6 | 4.2 kg |
 
-可随时用 `--preset-generate --check` 校验内置包与生成脚本的一致性：
+除上述 3 套内置对照包外，你在本地构建的自定义车型包（`vehicles/<id>/`）默认已被 `.gitignore` 忽略，不会被意外提交或推送。
+
+可随时用 `--preset-generate --check` 校验 3 套程序化对照包与生成脚本的一致性：
 
 ```bash
 python -X utf8 tools/mesh/build_vehicle_pack.py --preset-generate --check --out-root vehicles
 python -X utf8 tools/mesh/selftest_vehicle_pack.py
 ```
 
-### 从新车型装配体构建（支持 CoACD 凹体凸分解）
+### 从新车型装配体或 STL 构建（支持 CoACD 与 Z 轴分层凸切）
 
-1. **导出完整带装配坐标的模型**（`.glb`/`.gltf`/`.obj` 或 SolidWorks `.SLDASM`）：
+1. **导出完整带装配坐标的模型**（`.glb`/`.gltf`/`.obj`/`.stl` 或 SolidWorks `.SLDASM`）：
    - SolidWorks `.SLDASM` 需连同全套零件文件放在同一装配环境，在装有 SolidWorks + `pywin32` 的 Windows 上运行：
      ```bash
-     python -X utf8 tools/mesh/export_sldasm_assembly.py "D:/project/robocup/2027/机械/第三版/第三版/第3版.SLDASM" --out-dir tmp/2027-v3-export
+     python -X utf8 tools/mesh/export_sldasm_assembly.py "path/to/robot.SLDASM" --out-dir tmp/robot-export
      ```
-   - 注意：无网格空壳 `.glb`（如 10.8 KB 空节点装配文件）或缺装配变换的单件 3D 打印 STL 无法直接装配；`export_sldasm_assembly.py` 会输出含 `matrix4x4` 的 `assembly-manifest.json`。
+   - 注意：无网格空壳 `.glb`（如 10.8 KB 空节点装配文件）若同时保有同源分件 `STL/`，可提取其节点世界矩阵写 `assembly-manifest.json` 离线装配。
 2. **（推荐）安装 CoACD**：MuJoCo 会隐式将单个 mesh 取凸包，大弧面凹铲（如 `铲2型`）需离线凸分解为多片凸体才会保留凹腔；
    ```bash
    pip install coacd scipy
    ```
-   若未安装 `coacd`，构建工具会自动回退为分件单凸包并打印警告（`--no-coacd` 可显式关闭）。
+   若未安装 `coacd`，可加 `--concave-slices <N>`（或在 manifest/config 中为凹件配置 `slices` / `sliceZ`）做确定性 Z 轴分层凸切保留凹腔；未开启时会自动回退为分件单凸包并打印警告（`--no-coacd` 可显式关闭 CoACD）。
 3. **生成自包含碰撞包**：
    ```bash
-   python -X utf8 tools/mesh/build_vehicle_pack.py --assembly-manifest tmp/2027-v3-export/assembly-manifest.json \
-     --pack-id 2027-v3 --name "2027 第三版" --out vehicles/2027-v3
+   python -X utf8 tools/mesh/build_vehicle_pack.py --assembly-manifest tmp/robot-export/assembly-manifest.json \
+     --pack-id my-bot --name "我的车型" --out vehicles/my-bot
+   # 直接从单个/多个 .stl 或 STL 目录（支持二进制与 ASCII STL；单件需配合 --config 指定 wheels）：
+   python -X utf8 tools/mesh/build_vehicle_pack.py --stl path/to/robot.stl --config path/to/config.json \
+     --concave-slices 4 --pack-id my-stl-bot
    # 或直接从整车 .glb/.obj（mm 单位 + SolidWorks 坐标系示例）：
    python -X utf8 tools/mesh/build_vehicle_pack.py --glb path/to/robot.glb --unit m --axis-map sw --pack-id my-bot
    ```

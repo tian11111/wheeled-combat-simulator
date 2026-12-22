@@ -9,6 +9,7 @@
 -----------------
   --glb <file>               整车装配 .glb/.gltf (节点世界矩阵 + 网格)
   --obj <file>               Wavefront OBJ (按 o/g 分组为零件)
+  --stl <file|dir ...>       单个/多个 .stl 文件或目录 (二进制/ASCII STL; 单件通常需配合 --config 指定四轮)
   --assembly-manifest <json> export_sldasm_assembly.py 产出的分件 STL + 世界矩阵清单
   --preset-generate          生成(或 --check 校验)仓库内置 3 套对照车 v2-real / wedge-low / scoop-wide
 
@@ -68,13 +69,22 @@ def stl_bytes(tris: np.ndarray, header: bytes = b"vehicle-pack-v1 hull") -> byte
 
 
 def read_stl(data: bytes) -> np.ndarray:
-    if len(data) < 84:
-        raise ValueError("STL shorter than 84 bytes")
-    (count,) = struct.unpack_from("<I", data, 80)
-    if 84 + 50 * count != len(data):
-        raise ValueError(f"not a binary STL (length {len(data)} != 84 + 50 x {count})")
-    arr = np.frombuffer(data, dtype=np.dtype([("n", "<3f4"), ("v", "<9f4"), ("a", "<u2")]), count=count, offset=84)
-    return arr["v"].astype(np.float64).reshape(-1, 3, 3)
+    if len(data) >= 84:
+        (count,) = struct.unpack_from("<I", data, 80)
+        if 84 + 50 * count == len(data):
+            arr = np.frombuffer(
+                data, dtype=np.dtype([("n", "<3f4"), ("v", "<9f4"), ("a", "<u2")]),
+                count=count, offset=84,
+            )
+            return arr["v"].astype(np.float64).reshape(-1, 3, 3)
+    if data.lstrip().startswith(b"solid"):
+        text = data.decode("utf-8", errors="replace")
+        matches = re.findall(
+            r"vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)", text, flags=re.I)
+        if not matches or len(matches) % 3 != 0:
+            raise ValueError(f"invalid ASCII STL (vertex count={len(matches)})")
+        return np.asarray(matches, dtype=np.float64).reshape(-1, 3, 3)
+    raise ValueError("not a valid binary or ASCII STL")
 
 
 def tri_volume(tris: np.ndarray) -> float:
@@ -148,11 +158,17 @@ def hull_triangles(points) -> np.ndarray:
 # ----------------------------------------------------------------------------
 
 class Part:
-    def __init__(self, name: str, tris: np.ndarray, role: str | None = None, decompose: bool = False):
+    def __init__(self, name: str, tris: np.ndarray, role: str | None = None, decompose: bool = False,
+                 slices: int = 0, slice_z: list[float] | None = None,
+                 friction: list[float] | None = None, mass_fraction: float | None = None):
         self.name = name
         self.tris = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3)
         self.role = role
         self.decompose = decompose
+        self.slices = slices
+        self.slice_z = slice_z
+        self.friction = friction
+        self.mass_fraction = mass_fraction
 
 
 GLB_DT = {5126: "<f4", 5125: "<u4", 5123: "<u2", 5121: "<u1"}
@@ -264,6 +280,29 @@ def load_obj_parts(path: Path) -> list[Part]:
     return [Part(name, v[np.array(faces)]) for name, faces in groups.items() if faces]
 
 
+def load_stl_parts(raw_paths: list[str]) -> list[Part]:
+    files: list[Path] = []
+    for raw in raw_paths:
+        p = Path(raw)
+        if not p.exists():
+            raise SystemExit(f"找不到 STL 路径: {p}")
+        if p.is_dir():
+            for child in sorted(p.iterdir(), key=lambda item: item.name.lower()):
+                if child.is_file() and child.suffix.lower() == ".stl" and child.stem:
+                    files.append(child)
+        elif p.is_file():
+            files.append(p)
+        else:
+            raise SystemExit(f"无效 STL 路径: {p}")
+    if not files:
+        raise SystemExit("未找到可用的 .stl 文件")
+    parts: list[Part] = []
+    for f in files:
+        tris = read_stl(f.read_bytes())
+        parts.append(Part(f.stem or "part", tris))
+    return parts
+
+
 def load_assembly_manifest(path: Path) -> tuple[list[Part], str, str]:
     data = json.loads(path.read_text(encoding="utf-8"))
     parts = []
@@ -272,7 +311,13 @@ def load_assembly_manifest(path: Path) -> tuple[list[Part], str, str]:
         m = np.array(p.get("matrix4x4") or np.eye(4).ravel(), dtype=np.float64).reshape(4, 4)
         flat = tris.reshape(-1, 3)
         moved = (m @ np.hstack([flat, np.ones((len(flat), 1))]).T).T[:, :3]
-        parts.append(Part(p["name"], moved.reshape(-1, 3, 3), p.get("role"), bool(p.get("decompose", False))))
+        parts.append(Part(
+            p["name"], moved.reshape(-1, 3, 3), p.get("role"), bool(p.get("decompose", False)),
+            slices=int(p.get("slices", 0) or 0),
+            slice_z=p.get("sliceZ"),
+            friction=p.get("friction"),
+            mass_fraction=p.get("massFraction"),
+        ))
     return parts, data.get("unit", "m"), data.get("axisMap", "identity")
 
 
@@ -317,6 +362,54 @@ def assign_wheel_slots(wheels: list[dict]) -> dict[str, dict]:
     return slots
 
 
+def _clip_poly_z(poly: list[np.ndarray], z_val: float, keep_ge: bool) -> list[np.ndarray]:
+    if not poly:
+        return []
+    out: list[np.ndarray] = []
+    count = len(poly)
+    for i in range(count):
+        a, b = poly[i], poly[(i + 1) % count]
+        da = (float(a[2]) - z_val) if keep_ge else (z_val - float(a[2]))
+        db = (float(b[2]) - z_val) if keep_ge else (z_val - float(b[2]))
+        in_a = da >= -1e-12
+        in_b = db >= -1e-12
+        if in_a:
+            out.append(a)
+        if in_a != in_b:
+            denom = float(b[2] - a[2])
+            if abs(denom) > 1e-18:
+                t = (z_val - float(a[2])) / denom
+                out.append(a + t * (b - a))
+    return out
+
+
+def decompose_z_slabs(tris: np.ndarray, z_cuts: list[float]) -> list[np.ndarray]:
+    """按给定 Z 平面序列做 Sutherland-Hodgman 分层裁切，每层独立求凸包以保留凹腔轮廓。"""
+    cuts = sorted(float(z) for z in z_cuts)
+    slabs: list[np.ndarray] = []
+    for z0, z1 in zip(cuts[:-1], cuts[1:]):
+        if z1 - z0 <= 1e-7:
+            continue
+        pts: list[np.ndarray] = []
+        for tri in tris:
+            zmin = float(tri[:, 2].min())
+            zmax = float(tri[:, 2].max())
+            if zmax < z0 - 1e-9 or zmin > z1 + 1e-9:
+                continue
+            poly = _clip_poly_z(_clip_poly_z([tri[0], tri[1], tri[2]], z0, True), z1, False)
+            if len(poly) >= 3:
+                pts.extend(poly)
+        if len(pts) < 4:
+            continue
+        arr = np.unique(np.round(np.asarray(pts, dtype=np.float64), 7), axis=0)
+        if len(arr) < 4 or float(np.ptp(arr, axis=0).min()) < 1e-7:
+            continue
+        hull = hull_triangles(arr)
+        if len(hull) > 0 and tri_volume(hull) > 1e-12:
+            slabs.append(hull)
+    return slabs
+
+
 def decompose_part(part: Part, args) -> list[np.ndarray]:
     """返回该零件的凸块三角面列表。"""
     if part.decompose and not args.no_coacd:
@@ -331,8 +424,23 @@ def decompose_part(part: Part, args) -> list[np.ndarray]:
             result = coacd.run_coacd(coacd.Mesh(verts, faces), threshold=args.coacd_threshold,
                                      max_convex_hull=budget)
             return [np.asarray(v)[np.asarray(f)] for v, f in result]
+
+    explicit_slices = bool(part.slice_z and len(part.slice_z) >= 2) or part.slices > 1
+    if explicit_slices or (part.decompose and args.concave_slices > 1):
+        if part.slice_z and len(part.slice_z) >= 2:
+            cuts = part.slice_z
+        else:
+            count = part.slices if part.slices > 1 else args.concave_slices
+            lo, hi = bbox(part.tris)
+            cuts = np.linspace(float(lo[2]) - 1e-4, float(hi[2]) + 1e-4, count + 1).tolist()
+        slabs = decompose_z_slabs(part.tris, cuts)
+        if slabs:
+            print(f"[INFO] 零件 '{part.name}' 使用 Z 轴分层凸切 ({len(slabs)} 块)。", file=sys.stderr)
+            return slabs
+
+    if part.decompose and not args.no_coacd:
         print(f"[WARN] 零件 '{part.name}' 标记为凹件, 但未安装 coacd: 回退为单凸包(会把凹腔填平)。"
-              " 建议 pip install coacd 以获得凸分解。", file=sys.stderr)
+              " 建议 pip install coacd 或使用 --concave-slices。", file=sys.stderr)
     elif part.decompose and args.no_coacd:
         print(f"[WARN] --no-coacd: 凹件 '{part.name}' 使用单凸包。", file=sys.stderr)
     return [hull_triangles(part.tris.reshape(-1, 3))]
@@ -374,7 +482,9 @@ def footprint_from(hulls: list[dict], wheels: dict[str, dict], override: dict | 
 def build_pack(pack_id: str, name: str, description: str, source: str, hull_specs: list[dict],
                wheels: dict[str, dict], ballast: dict, default_mass: float,
                footprint_override: dict | None = None, motor: dict | None = None,
-               allow_negative_clearance: bool = False) -> tuple[dict, dict[str, bytes]]:
+               allow_negative_clearance: bool = False,
+               visual_glb: str | None = None,
+               sensor_mounts_hint: list[dict] | None = None) -> tuple[dict, dict[str, bytes]]:
     """hull_specs: [{name, file, role, tris, friction?, massFraction?}] -> (manifest dict, {file: bytes})."""
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", pack_id) or pack_id in (".", ".."):
         raise SystemExit(f"pack-id '{pack_id}' 非法（仅允许字母/数字/._-，且不能为 . 或 ..）")
@@ -422,6 +532,10 @@ def build_pack(pack_id: str, name: str, description: str, source: str, hull_spec
     }
     if motor:
         manifest["motor"] = {"stallTorque": r6(motor["stallTorque"]), "noLoadSpeed": r6(motor["noLoadSpeed"])}
+    if visual_glb:
+        manifest["visualGlb"] = visual_glb
+    if sensor_mounts_hint:
+        manifest["sensorMountsHint"] = sensor_mounts_hint
     print(f"[pack] {pack_id}: {len(hull_specs)} hulls, {total_tris} triangles, clearance {clearance * 1000:.2f} mm")
     return manifest, files
 
@@ -564,6 +678,9 @@ def run_generic(args) -> int:
         parts, source = load_gltf_parts(Path(args.glb)), Path(args.glb).name
     elif args.obj:
         parts, source = load_obj_parts(Path(args.obj)), Path(args.obj).name
+    elif args.stl:
+        parts = load_stl_parts(args.stl)
+        source = Path(args.stl[0]).name if len(args.stl) == 1 and Path(args.stl[0]).is_file() else f"{len(parts)} STL files"
     else:
         parts, m_unit, m_axis = load_assembly_manifest(Path(args.assembly_manifest))
         source = Path(args.assembly_manifest).name
@@ -590,13 +707,23 @@ def run_generic(args) -> int:
                 part.role = "chassis"
         if "decompose" in cfg:
             part.decompose = bool(cfg["decompose"])
+        elif args.stl and len(parts) == 1 and part.role in ("chassis", "shovel"):
+            part.decompose = True
         elif part.role == "shovel" and not part.decompose:
             part.decompose = True
+        if "slices" in cfg:
+            part.slices = int(cfg["slices"] or 0)
+        if "sliceZ" in cfg:
+            part.slice_z = cfg["sliceZ"]
+        if "friction" in cfg:
+            part.friction = cfg["friction"]
+        if "massFraction" in cfg:
+            part.mass_fraction = float(cfg["massFraction"])
 
     wheel_parts = [p for p in parts if p.role == "wheel"]
     explicit = config.get("wheels")
     if explicit:
-        wheels = {n: dict(mass=0.03, **explicit[n]) for n in WHEEL_NAMES}
+        wheels = {n: {"mass": 0.03, **explicit[n]} for n in WHEEL_NAMES}
     else:
         measured = [measure_wheel(p) for p in wheel_parts]
         wheels = assign_wheel_slots(measured)
@@ -621,8 +748,16 @@ def run_generic(args) -> int:
 
     hull_specs: list[dict] = []
     for p in body_parts:
-        for k, tris in enumerate(decompose_part(p, args)):
-            hull_specs.append({"name": f"{p.name}_{k}" if k else p.name, "role": p.role, "tris": tris})
+        sub_hulls = decompose_part(p, args)
+        sub_vols = [max(tri_volume(t), 1e-12) for t in sub_hulls]
+        sub_vol_sum = sum(sub_vols)
+        for k, (tris, vol) in enumerate(zip(sub_hulls, sub_vols)):
+            entry: dict = {"name": f"{p.name}_{k}" if len(sub_hulls) > 1 else p.name, "role": p.role, "tris": tris}
+            if p.friction:
+                entry["friction"] = p.friction
+            if p.mass_fraction is not None:
+                entry["massFraction"] = p.mass_fraction * (vol / sub_vol_sum)
+            hull_specs.append(entry)
     if len(hull_specs) > min(args.max_hulls, MAX_HULLS):
         chassis = [h for h in hull_specs if h["role"] == "chassis"]
         if len(chassis) > 1:
@@ -650,7 +785,8 @@ def run_generic(args) -> int:
     manifest, files = build_pack(
         args.pack_id, args.name or args.pack_id, args.description or f"由 {source} 构建",
         source, hull_specs, wheels, ballast, config.get("defaultMass", args.default_mass),
-        config.get("footprint2d"), config.get("motor"), args.allow_negative_clearance)
+        config.get("footprint2d"), config.get("motor"), args.allow_negative_clearance,
+        config.get("visualGlb"), config.get("sensorMountsHint"))
     out = Path(args.out) if args.out else REPO / "vehicles" / args.pack_id
     write_pack(out, manifest, files)
     print(f"[pack] wrote {out}")
@@ -662,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--glb")
     src.add_argument("--obj")
+    src.add_argument("--stl", nargs="+", help="单个/多个 .stl 文件或包含 .stl 的目录（支持二进制与 ASCII STL）")
     src.add_argument("--assembly-manifest")
     src.add_argument("--preset-generate", action="store_true")
     ap.add_argument("--check", action="store_true", help="与 --preset-generate 配合: 只比对已入库内置包")
@@ -675,6 +812,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--unit", choices=("m", "mm"))
     ap.add_argument("--max-hulls", type=int, default=12)
     ap.add_argument("--coacd-threshold", type=float, default=0.05)
+    ap.add_argument("--concave-slices", type=int, default=0,
+                    help="未安装 coacd 时，对标记凹件按 Z 轴切分 N 层凸包以保留凹腔轮廓")
     ap.add_argument("--no-coacd", action="store_true")
     ap.add_argument("--default-mass", type=float, default=3.5)
     ap.add_argument("--allow-negative-clearance", action="store_true")
@@ -682,7 +821,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.preset_generate:
         return run_presets(Path(args.out_root), args.check)
     if not args.pack_id:
-        ap.error("--pack-id is required for --glb/--obj/--assembly-manifest")
+        ap.error("--pack-id is required for --glb/--obj/--stl/--assembly-manifest")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", args.pack_id) or args.pack_id in (".", ".."):
         ap.error("--pack-id may only contain letters, digits, '.', '_' and '-', and cannot be '.' or '..'")
     return run_generic(args)
