@@ -24,10 +24,14 @@ from pathlib import Path
 TRAIN_CONFIG_FIELDS = (
     "steps", "out", "train_seed", "n_envs", "dotnet", "cli_dll", "scenario",
     "reward", "checkpoint_interval",
+    "obs_profile", "edge_shield", "opponent_pool", "us_pack", "them_pack",
+    "init_model", "net_arch", "ent_coef", "max_policy_ticks",
+    "learning_rate", "target_kl",
 )
 
 #: 与 train.py --reward 的 choices 保持一致 (argparse 不校验默认值, 这里显式校验)。
-REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3")
+REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1")
+OBS_PROFILE_CHOICES = ("v1", "v2")
 
 #: 冻结的历史默认值 (单环境 PPO 档), 与 train.py 原常量同值。
 TRAIN_SEED = 20260925
@@ -36,8 +40,11 @@ DEFAULT_STEPS = 500_000
 DEFAULT_CLI_DLL = "src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll"
 DEFAULT_SCENARIO = "scenarios/wushu-ring-2026-mujoco.json"
 
-_INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval")
-_STR_FIELDS = ("out", "cli_dll", "scenario", "reward")
+_INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_policy_ticks")
+_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile")
+_OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "init_model", "net_arch")
+_BOOL_FIELDS = ("edge_shield",)
+_OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "target_kl")
 
 
 def load_train_config(path: Path) -> dict[str, object]:
@@ -66,12 +73,23 @@ def load_train_config(path: Path) -> dict[str, object]:
         elif field in _STR_FIELDS:
             if not isinstance(raw, str) or not raw.strip():
                 raise ValueError(f"字段 {field!r} 必须是非空字符串")
-        elif raw is not None and not isinstance(raw, str):
-            raise ValueError("字段 'dotnet' 必须是字符串或 null")
+        elif field in _BOOL_FIELDS:
+            if not isinstance(raw, bool):
+                raise ValueError(f"字段 {field!r} 必须是布尔值, 收到 {type(raw).__name__}")
+        elif field in _OPT_FLOAT_FIELDS:
+            if raw is not None and (isinstance(raw, bool) or not isinstance(raw, (int, float))):
+                raise ValueError(f"字段 {field!r} 必须是数字或 null, 收到 {type(raw).__name__}")
+        elif field in _OPT_STR_FIELDS:
+            if raw is not None and not isinstance(raw, str):
+                raise ValueError(f"字段 {field!r} 必须是字符串或 null")
         values[field] = raw
     reward = values.get("reward")
     if reward is not None and reward not in REWARD_CHOICES:
         raise ValueError(f"字段 'reward' 必须是 {', '.join(REWARD_CHOICES)} 之一, 收到 {reward!r}")
+    obs_profile = values.get("obs_profile")
+    if obs_profile is not None and obs_profile not in OBS_PROFILE_CHOICES:
+        raise ValueError(
+            f"字段 'obs_profile' 必须是 {', '.join(OBS_PROFILE_CHOICES)} 之一, 收到 {obs_profile!r}")
     return values
 
 
@@ -99,4 +117,29 @@ def build_argument_parser(config: dict[str, object] | None = None) -> argparse.A
     parser.add_argument("--checkpoint-interval", type=int,
                         default=values.get("checkpoint_interval", CHECKPOINT_INTERVAL_STEPS),
                         help="global transitions between CheckpointCallback snapshots")
+    parser.add_argument("--obs-profile", default=values.get("obs_profile", "v1"),
+                        choices=list(OBS_PROFILE_CHOICES),
+                        help="observation profile: v1 (11-dim legacy) or v2 (26-dim combat)")
+    parser.add_argument("--edge-shield", action="store_true",
+                        default=bool(values.get("edge_shield", False)),
+                        help="enable deterministic platform-edge safety shield for policy actions")
+    parser.add_argument("--opponent-pool", default=values.get("opponent_pool"),
+                        help="comma-separated built-in opponent styles rotated deterministically by seed")
+    parser.add_argument("--us-pack", default=values.get("us_pack"),
+                        help="optional vehicle collision pack id for us")
+    parser.add_argument("--them-pack", default=values.get("them_pack"),
+                        help="optional vehicle collision pack id for them")
+    parser.add_argument("--init-model", default=values.get("init_model"),
+                        help="optional SB3 PPO checkpoint zip to warm-start from")
+    parser.add_argument("--net-arch", default=values.get("net_arch"),
+                        help="optional comma-separated MLP hidden layer sizes, e.g. 128,128")
+    parser.add_argument("--ent-coef", type=float, default=values.get("ent_coef"),
+                        help="optional PPO entropy coefficient override")
+    parser.add_argument("--max-policy-ticks", type=int,
+                        default=values.get("max_policy_ticks", 2400),
+                        help="max policy ticks per training episode before truncation (default: 2400)")
+    parser.add_argument("--learning-rate", type=float, default=values.get("learning_rate"),
+                        help="optional PPO learning rate override")
+    parser.add_argument("--target-kl", type=float, default=values.get("target_kl"),
+                        help="optional PPO target KL early-stop threshold")
     return parser

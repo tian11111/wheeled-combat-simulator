@@ -44,7 +44,7 @@ from pathlib import Path
 
 from stable_baselines3 import PPO
 
-from gym_env import MAX_POLICY_TICKS, ScoreBlockEnv, resolve_dotnet_executable
+from gym_env import MAX_POLICY_TICKS, OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
 from splits import (
     DEVELOPMENT_V4,
     FINAL_HOLDOUT_V4,
@@ -112,6 +112,10 @@ def result_metrics(seed: int, info: dict, total_reward: float) -> dict:
         # The referee emits BlockOff only for exits without a valid scoring owner.
         "unowned_block_offs": info.get("unowned_block_offs", 0),
         "us_drops": info.get("us_drops", 0),
+        "us_debuff_pushes": info.get("us_debuff_pushes", 0),
+        "them_drops": info.get("them_drops", 0),
+        "edge_shield_triggers": info.get("edge_shield_triggers", 0),
+        "opponent_controller": info.get("opponent_controller", "builtin"),
         "controller_faults": info.get("faults", 0),
         "final_score_us": info.get("score_us", 0),
         "final_score_them": info.get("score_them", 0),
@@ -161,6 +165,9 @@ def summarize(rows: list[dict]) -> dict:
         "total_target_block_offs": sum(row["target_block_offs"] for row in rows),
         "total_unowned_block_offs": sum(row["unowned_block_offs"] for row in rows),
         "total_us_drops": sum(row["us_drops"] for row in rows),
+        "total_us_debuff_pushes": sum(row.get("us_debuff_pushes", 0) for row in rows),
+        "total_them_drops": sum(row.get("them_drops", 0) for row in rows),
+        "total_edge_shield_triggers": sum(row.get("edge_shield_triggers", 0) for row in rows),
         "total_controller_faults": sum(row["controller_faults"] for row in rows),
         "final_score_us_sum": sum(row["final_score_us"] for row in rows),
         "final_score_them_sum": sum(row["final_score_them"] for row in rows),
@@ -380,15 +387,15 @@ def reveal_blind_run(index_path: Path, record: dict, gate_passed: bool) -> None:
     os.replace(temporary, index_path)
 
 
-def resolve_model_identity(specs: list[dict]) -> None:
+def resolve_model_identity(specs: list[dict], expected_shape: tuple[int, ...] = EXPECTED_OBSERVATION_SHAPE) -> None:
     """Validate the observation contract and resolve the training-step tie-breaker."""
     for spec in specs:
         policy = PPO.load(spec["path"])
         shape = tuple(policy.observation_space.shape)
-        if shape != EXPECTED_OBSERVATION_SHAPE:
+        if shape != expected_shape:
             raise ConfigError(
                 f"{spec['filename']}: observation shape {shape} is incompatible; "
-                f"expected {EXPECTED_OBSERVATION_SHAPE}. Models trained with the previous "
+                f"expected {expected_shape}. Models trained with the previous "
                 "9-value observation must be retrained.")
         spec["model_num_timesteps"] = int(policy.num_timesteps)
         spec["training_steps"] = (spec["training_steps_from_filename"]
@@ -463,6 +470,12 @@ def main() -> None:
     parser.add_argument("--dotnet", default=None)
     parser.add_argument("--cli-dll", default="src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll")
     parser.add_argument("--scenario", default="scenarios/wushu-ring-2026-mujoco.json")
+    parser.add_argument("--obs-profile", default="v1", choices=sorted(OBSERVATION_DIMS.keys()))
+    parser.add_argument("--edge-shield", action="store_true")
+    parser.add_argument("--opponent-pool", default=None)
+    parser.add_argument("--us-pack", default=None)
+    parser.add_argument("--them-pack", default=None)
+    parser.add_argument("--reward", default="v4", choices=list(REWARD_VARIANTS))
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -504,9 +517,10 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     repo_root = Path(__file__).resolve().parents[2]
+    expected_shape = (OBSERVATION_DIMS[args.obs_profile],)
     try:
         specs = collect_model_specs(args, repo_root)
-        resolve_model_identity(specs)
+        resolve_model_identity(specs, expected_shape=expected_shape)
     except (ConfigError, SplitError) as exc:
         parser.error(str(exc))
 
@@ -562,7 +576,10 @@ def main() -> None:
 
     models: list[dict] = []
     with ScoreBlockEnv(dotnet, str(cli_dll), str(scenario), duration=120.0,
-                       seed_pool=selection.seeds) as env:
+                       seed_pool=selection.seeds, reward=args.reward,
+                       obs_profile=args.obs_profile, edge_shield=args.edge_shield,
+                       opponent_pool=args.opponent_pool, us_pack=args.us_pack,
+                       them_pack=args.them_pack) as env:
         # The built-in FSM path never consumes the policy, so one baseline run
         # per seed is valid evidence for every model in this sweep.
         fsm_rows = [run_episode(env, seed, None, use_fsm_baseline=True)
@@ -616,6 +633,12 @@ def main() -> None:
         "training_seed_pool": training_pool_manifest(),
         "scenario": str(scenario),
         "scenario_sha256": sha256_file(scenario),
+        "obs_profile": args.obs_profile,
+        "edge_shield": bool(args.edge_shield),
+        "opponent_pool": args.opponent_pool,
+        "us_pack": args.us_pack,
+        "them_pack": args.them_pack,
+        "reward": args.reward,
         "cli_dll": str(cli_dll),
         "cli_dll_sha256": sha256_file(cli_dll),
         "dotnet_executable": str(Path(dotnet).expanduser().resolve()),

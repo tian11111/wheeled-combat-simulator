@@ -46,7 +46,7 @@ from stable_baselines3.common.logger import CSVOutputFormat, Logger
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
-from gym_env import ScoreBlockEnv, resolve_dotnet_executable
+from gym_env import MAX_POLICY_TICKS, OBSERVATION_DIMS, ScoreBlockEnv, resolve_dotnet_executable
 from splits import (
     NAMED_SPLITS,
     SPLIT_SEEDS,
@@ -199,13 +199,31 @@ def dotnet_identity(executable: str) -> dict[str, object]:
 
 def make_env_factory(dotnet: str, cli_dll: Path, scenario: Path,
                      worker_seeds: list[int], initial_episode_seed: int | None = None,
-                     reward: str = "v4"):
+                     reward: str = "v4", obs_profile: str = "v1",
+                     edge_shield: bool = False, opponent_pool: str | None = None,
+                     us_pack: str | None = None, them_pack: str | None = None,
+                     max_policy_ticks: int = MAX_POLICY_TICKS):
     """Return a cloudpickle-compatible subprocess worker initializer."""
     def create():
         return ScoreBlockEnv(dotnet, str(cli_dll), str(scenario), duration=120.0,
                              seed_pool=worker_seeds, initial_episode_seed=initial_episode_seed,
-                             reward=reward)
+                             max_policy_ticks=max_policy_ticks,
+                             reward=reward, obs_profile=obs_profile,
+                             edge_shield=edge_shield, opponent_pool=opponent_pool,
+                             us_pack=us_pack, them_pack=them_pack)
     return create
+
+
+def _parse_net_arch(raw: str | None) -> list[int] | None:
+    if raw is None or not raw.strip():
+        return None
+    parts = [item.strip() for item in raw.split(",") if item.strip()]
+    if not parts:
+        raise ValueError("--net-arch must contain at least one positive integer")
+    sizes = [int(item) for item in parts]
+    if any(size <= 0 for size in sizes):
+        raise ValueError("--net-arch sizes must be positive integers")
+    return sizes
 
 
 def main() -> None:
@@ -229,10 +247,22 @@ def main() -> None:
         parser.error("--checkpoint-interval must be positive")
     if args.train_seed < 0 or args.train_seed > 0xFFFFFFFF:
         parser.error("--train-seed must be an unsigned 32-bit integer")
+    if args.max_policy_ticks <= 0:
+        parser.error("--max-policy-ticks must be positive")
     try:
         n_steps, checkpoint_calls = resolve_vector_config(args.n_envs, args.checkpoint_interval)
+        net_arch = _parse_net_arch(args.net_arch)
     except ValueError as exc:
         parser.error(str(exc))
+    obs_dim = OBSERVATION_DIMS[args.obs_profile]
+    init_model_path: Path | None = None
+    if args.init_model:
+        candidate = Path(args.init_model).expanduser()
+        if not candidate.is_absolute():
+            candidate = (Path(__file__).resolve().parents[2] / candidate)
+        init_model_path = candidate.resolve()
+        if not init_model_path.is_file():
+            parser.error(f"--init-model not found: {init_model_path}")
     if not sys.flags.utf8_mode and locale.getencoding().lower().replace("-", "") != "utf8":
         parser.error("run Python with -X utf8 so SB3 writes the episode CSV in UTF-8")
 
@@ -271,14 +301,20 @@ def main() -> None:
                             seed_pool=subsequent_episode_seed_streams[0],
                             initial_episode_seed=(None if legacy_seed_compat else
                                                   initial_episode_seeds[0]),
-                            reward=args.reward)
+                            max_policy_ticks=args.max_policy_ticks,
+                            reward=args.reward, obs_profile=args.obs_profile,
+                            edge_shield=args.edge_shield, opponent_pool=args.opponent_pool,
+                            us_pack=args.us_pack, them_pack=args.them_pack)
         monitored_env = Monitor(env, filename=str(monitor_path), info_keywords=INFO_LOG_FIELDS)
     else:
         vector_env = SubprocVecEnv(
             [make_env_factory(dotnet, cli_dll, scenario,
                               subsequent_episode_seed_streams[index],
                               initial_episode_seeds[index],
-                              reward=args.reward)
+                              reward=args.reward, obs_profile=args.obs_profile,
+                              edge_shield=args.edge_shield, opponent_pool=args.opponent_pool,
+                              us_pack=args.us_pack, them_pack=args.them_pack,
+                              max_policy_ticks=args.max_policy_ticks)
              for index in range(args.n_envs)],
             start_method="spawn")
         monitored_env = VecMonitor(vector_env, filename=str(monitor_path),
@@ -323,6 +359,17 @@ def main() -> None:
         "scenario": str(scenario),
         "scenario_sha256": sha256_file(scenario),
         "reward_variant": args.reward,
+        "obs_profile": args.obs_profile,
+        "edge_shield": bool(args.edge_shield),
+        "opponent_pool": args.opponent_pool,
+        "us_pack": args.us_pack,
+        "them_pack": args.them_pack,
+        "init_model": str(init_model_path) if init_model_path is not None else None,
+        "net_arch": net_arch,
+        "ent_coef_override": args.ent_coef,
+        "learning_rate_override": args.learning_rate,
+        "target_kl_override": args.target_kl,
+        "max_policy_ticks": args.max_policy_ticks,
         "cli_dll": str(cli_dll),
         "cli_dll_sha256": sha256_file(cli_dll),
         "dotnet_executable": str(Path(dotnet).expanduser().resolve()),
@@ -360,9 +407,10 @@ def main() -> None:
         },
         "global_rollout_transitions_per_update": n_steps * args.n_envs,
         "observation": {
-            "dimension": 11,
+            "dimension": obs_dim,
+            "profile": args.obs_profile,
             "privileged_state": True,
-            "fields": [
+            "fields": ([
                 "target_relative_forward/platform_side",
                 "target_relative_left/platform_side",
                 "target_x/platform_side",
@@ -374,10 +422,30 @@ def main() -> None:
                 "remaining_match_time_ratio",
                 "us_x_from_platform_center/platform_half_side",
                 "us_y_from_platform_center/platform_half_side",
-            ],
+            ] + ([
+                "us_cos_th",
+                "us_sin_th",
+                "us_dist_to_edge/platform_half_side",
+                "us_edge_outward_normal_forward",
+                "us_edge_outward_normal_left",
+                "them_relative_forward/platform_side",
+                "them_relative_left/platform_side",
+                "them_relative_vx/vehicle_max_speed",
+                "them_relative_vy/vehicle_max_speed",
+                "them_on_platform",
+                "nearest_debuff_relative_forward/platform_side",
+                "nearest_debuff_relative_left/platform_side",
+                "nearest_debuff_exists",
+                "target_push_outward_forward",
+                "target_push_outward_left",
+            ] if args.obs_profile == "v2" else [])),
             "block_coordinates_are_simulator_ground_truth": True,
         },
-        "action": "Box(-1,1)^2 -> v=action[0] m/s, w=2*action[1] rad/s",
+        "action": (
+            "Box(-1,1)^2 -> normalized v/w scaled in C# by vehicle.MaxSpeed & min(vehicle.MaxTurnRate, 3.0)"
+            if args.obs_profile == "v2"
+            else "Box(-1,1)^2 -> v=action[0] m/s, w=2*action[1] rad/s"
+        ),
         "code_identity": code_identity(repo_root),
         "hardware_identity": hardware_identity(),
     }
@@ -385,8 +453,35 @@ def main() -> None:
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     csv_logger: Logger | None = None
     try:
-        model = PPO("MlpPolicy", monitored_env, seed=args.train_seed,
-                    n_steps=n_steps, verbose=0)
+        if init_model_path is not None:
+            custom_objects: dict[str, object] = {"n_steps": n_steps}
+            if args.learning_rate is not None:
+                lr_val = float(args.learning_rate)
+                custom_objects["learning_rate"] = lr_val
+                custom_objects["lr_schedule"] = lambda _: lr_val
+            model = PPO.load(init_model_path, env=monitored_env, seed=args.train_seed,
+                             custom_objects=custom_objects)
+            loaded_shape = tuple(model.observation_space.shape)
+            if loaded_shape != (obs_dim,):
+                raise RuntimeError(
+                    f"--init-model observation shape {loaded_shape} does not match obs_profile={args.obs_profile} ({obs_dim},)")
+            if args.ent_coef is not None:
+                model.ent_coef = float(args.ent_coef)
+            if args.target_kl is not None:
+                model.target_kl = float(args.target_kl)
+            model.n_steps = n_steps
+        else:
+            extra_kwargs: dict[str, object] = {}
+            if net_arch is not None:
+                extra_kwargs["policy_kwargs"] = {"net_arch": net_arch}
+            if args.ent_coef is not None:
+                extra_kwargs["ent_coef"] = float(args.ent_coef)
+            if args.learning_rate is not None:
+                extra_kwargs["learning_rate"] = float(args.learning_rate)
+            if args.target_kl is not None:
+                extra_kwargs["target_kl"] = float(args.target_kl)
+            model = PPO("MlpPolicy", monitored_env, seed=args.train_seed,
+                        n_steps=n_steps, verbose=0, **extra_kwargs)
         if int(model.n_envs) != args.n_envs:
             raise RuntimeError(f"requested {args.n_envs} environments, got n_envs={model.n_envs}")
         csv_logger = Logger(folder=str(out),
@@ -418,7 +513,8 @@ def main() -> None:
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n",
                                encoding="utf-8")
         model.learn(total_timesteps=args.steps, progress_bar=False,
-                    callback=checkpoint_callback)
+                    callback=checkpoint_callback,
+                    reset_num_timesteps=True)
         model.save(out / FINAL_MODEL_STEM)
         monitored_env.close()  # flush Monitor's episode CSV before counting rows
         csv_logger.close()  # flush the PPO diagnostics CSV

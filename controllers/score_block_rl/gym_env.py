@@ -17,6 +17,12 @@ import numpy as np
 MAX_POLICY_TICKS = 2400
 
 
+#: Supported observation profiles and their exact flattened lengths.
+OBSERVATION_DIMS = {"v1": 11, "v2": 26}
+#: Supported reward variants.
+REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1")
+
+
 #: Portable-SDK install locations, newest first. Only existing files are used.
 _PORTABLE_DOTNET_CANDIDATES = (
     "AppData/Local/Programs/robot-simulator-dotnet/dotnet.exe",
@@ -62,7 +68,9 @@ class ScoreBlockEnv(gym.Env):
                  duration: float = 120.0, seed_pool: Optional[list[int]] = None,
                  initial_episode_seed: Optional[int] = None,
                  max_policy_ticks: int = MAX_POLICY_TICKS, trace: bool = False,
-                 reward: str = "v4"):
+                 reward: str = "v4", obs_profile: str = "v1",
+                 edge_shield: bool = False, opponent_pool: Optional[str] = None,
+                 us_pack: Optional[str] = None, them_pack: Optional[str] = None):
         super().__init__()
         if seed_pool is not None and not seed_pool:
             raise ValueError("seed_pool must contain at least one seed")
@@ -81,16 +89,36 @@ class ScoreBlockEnv(gym.Env):
         self._max_policy_ticks = int(max_policy_ticks)
         if self._duration <= 0 or self._max_policy_ticks <= 0:
             raise ValueError("duration and max_policy_ticks must be positive")
+        self._obs_profile = str(obs_profile)
+        if self._obs_profile not in OBSERVATION_DIMS:
+            raise ValueError(f"unknown obs_profile: {self._obs_profile!r}")
+        self._obs_dim = OBSERVATION_DIMS[self._obs_profile]
+        self._edge_shield = bool(edge_shield)
+        self._opponent_pool = opponent_pool
+        self._us_pack = us_pack
+        self._them_pack = them_pack
         self.action_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
-        self.observation_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(11,), dtype=np.float32)
+        self.observation_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(self._obs_dim,), dtype=np.float32)
         self._reward = str(reward)
-        if self._reward not in ("v4", "aggression-v1", "aggression-v2", "aggression-v3"):
+        if self._reward not in REWARD_VARIANTS:
             raise ValueError(f"unknown reward variant: {self._reward!r}")
         cmd = [self._dotnet, self._cli, "rl-env", "--scenario", self._scenario,
                "--duration", str(self._duration)]
         if self._reward != "v4":
             # 默认 v4 不加参数: 既有训练/评测的 rl-env 启动命令与 wire 保持逐字节一致。
             cmd += ["--reward", self._reward]
+        if self._obs_profile != "v1":
+            cmd += ["--obs-profile", self._obs_profile]
+        if self._edge_shield:
+            cmd.append("--edge-shield")
+        if self._opponent_pool:
+            cmd += ["--opponent-pool", str(self._opponent_pool)]
+        if self._us_pack:
+            cmd += ["--us-pack", str(self._us_pack)]
+        if self._them_pack:
+            cmd += ["--them-pack", str(self._them_pack)]
+        if self._max_policy_ticks != MAX_POLICY_TICKS:
+            cmd += ["--max-policy-ticks", str(self._max_policy_ticks)]
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -134,7 +162,8 @@ class ScoreBlockEnv(gym.Env):
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError("rl-env response is missing a valid observation") from exc
         if obs.shape != self.observation_space.shape or not np.isfinite(obs).all():
-            raise RuntimeError(f"rl-env observation must be 11 finite values, got shape {obs.shape}")
+            raise RuntimeError(
+                f"rl-env observation must be {self._obs_dim} finite values, got shape {obs.shape}")
         return obs
 
     @staticmethod
@@ -172,7 +201,11 @@ class ScoreBlockEnv(gym.Env):
         if action_array.shape != (2,) or not np.isfinite(action_array).all():
             raise ValueError("action must contain two finite values")
         v = float(np.clip(action_array[0], -1.0, 1.0))
-        w = float(np.clip(action_array[1], -1.0, 1.0)) * 2.0
+        if self._obs_profile == "v2":
+            # v2 sends normalized [-1, 1] commands; C# scales by vehicle MaxSpeed / TurnRate.
+            w = float(np.clip(action_array[1], -1.0, 1.0))
+        else:
+            w = float(np.clip(action_array[1], -1.0, 1.0)) * 2.0
         return self._unpack_step(self._send({"op": "step", "v": v, "w": w}))
 
     def step_fsm(self):
@@ -199,6 +232,17 @@ class ScoreBlockEnv(gym.Env):
             raise RuntimeError("rl-env returned invalid reward or termination flags")
         self._last_info = self._info(reply)
         return self._observation(reply), reward, terminated, truncated, self._last_info
+
+    def export_replay(self, path: str | Path, *, post_ticks: int = 0) -> dict[str, Any]:
+        """Export the current episode as a standard ``sim-replay-v1`` ReplayFile."""
+        reply = self._send({
+            "op": "export_replay",
+            "path": str(Path(path).expanduser().resolve()),
+            "post_ticks": int(post_ticks),
+        })
+        if reply.get("type") != "replay_exported":
+            raise RuntimeError(f"expected replay_exported response, got {reply.get('type')!r}")
+        return reply
 
     def close(self):
         if self._closed:

@@ -52,7 +52,11 @@ public static class Js
         // 舍入的行为。G17 的 17 位对 1.23 类量级足够承载真值尾差, 且 decimal 的
         // 28-29 位有效数字能容纳它。期望值经 Node 对照: 1.2345→"1.234",
         // 1.005→"1.00", 2.675→"2.67", 0.25→"0.3", 0.05→"0.1", -1.25→"-1.3"。
-        var m = decimal.Parse(x.ToString("G17", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+        if (Math.Abs(x) < 1e-20 && digits <= 15)
+        {
+            return (double.IsNegative(x) ? "-" : "") + "0" + (digits > 0 ? "." + new string('0', digits) : "");
+        }
+        var m = decimal.Parse(x.ToString("G17", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
         var negative = m < 0;
         var abs = negative ? -m : m;
         var scale = (decimal)Math.Pow(10, digits);

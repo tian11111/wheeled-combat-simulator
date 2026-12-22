@@ -25,6 +25,21 @@ public static class ScoreBlockExhibition
     /// <summary>前 9 项 + 我方位置相对平台中心的归一化 x/y（相对半边长）。</summary>
     public const int ObservationSize = 11;
 
+    /// <summary>v2 对抗观测: 原 11 维 + 15 维（朝向、台沿、对手、减分块、推出方向）。</summary>
+    public const int ObservationSizeV2 = 26;
+
+    /// <summary>台沿安全护盾开始线性衰减的距离阈值（m）。</summary>
+    public const double EdgeShieldSoftMargin = 0.17;
+
+    /// <summary>台沿安全护盾触发温和回撤的距离阈值（m）。</summary>
+    public const double EdgeShieldHardMargin = 0.10;
+
+    /// <summary>硬护盾触发时的回撤速度占 MaxSpeed 比例。</summary>
+    public const double EdgeShieldRetreatFraction = 0.25;
+
+    /// <summary>v2 归一化动作的角速度缩放上限（rad/s）。</summary>
+    public const double MaxNormalizedTurnRate = 3.0;
+
     /// <summary>预推进上限: 4800 tick（与 <c>RlEnvCommand</c> 训练入口同值）。</summary>
     public const int PrerollMaxTicks = 4800;
 
@@ -188,6 +203,176 @@ public static class ScoreBlockExhibition
         expanded[BaseObservationSize] = Clamp((ownX - centerX) / halfSide, -1.0, 1.0);
         expanded[BaseObservationSize + 1] = Clamp((ownY - centerY) / halfSide, -1.0, 1.0);
         return expanded;
+    }
+
+    /// <summary>
+    /// v2 对抗观测（26 维，全量 clamp 到 [-1,1]）：
+    /// [0..10]  与 <see cref="BuildObservation"/> 逐位一致；
+    /// [11..12] 自身朝向 cos(th), sin(th)；
+    /// [13]     距最近台沿距离 / 平台半边长；
+    /// [14..15] 最近台沿外法向（角点软融合）在车体坐标系投影；
+    /// [16..20] 对手相对位姿/相对速度（车体系）与在台标志；
+    /// [21..23] 最近台上减分块相对位姿（车体系）与存在标志；
+    /// [24..25] 目标块→最近台沿推出方向（车体系单位向量）。
+    /// </summary>
+    public static double[] BuildObservationV2(MatchEngine engine, int targetIndex, Region platform,
+        double matchDuration, bool usOnPlatform, double timer)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(platform);
+
+        var base11 = BuildObservation(engine, targetIndex, platform, matchDuration, usOnPlatform, timer);
+        var obs = new double[ObservationSizeV2];
+        Array.Copy(base11, obs, ObservationSize);
+
+        var us = engine.Us;
+        var them = engine.Them;
+        var side = platform.MaxX - platform.MinX;
+        var halfSide = side / 2.0;
+        var cos = Math.Cos(us.Th);
+        var sin = Math.Sin(us.Th);
+        var maxSpeed = us.Vehicle.MaxSpeed > 0 ? us.Vehicle.MaxSpeed : 1.5;
+
+        obs[11] = cos;
+        obs[12] = sin;
+        obs[13] = Clamp(engine.Field.DistToNearestEdge(us.X, us.Y) / halfSide, -1.0, 1.0);
+
+        var (edgeNx, edgeNy) = NearestEdgeOutwardNormal(engine.Field, us.X, us.Y, EdgeShieldSoftMargin);
+        obs[14] = Clamp(cos * edgeNx + sin * edgeNy, -1.0, 1.0);
+        obs[15] = Clamp(-sin * edgeNx + cos * edgeNy, -1.0, 1.0);
+
+        var odx = them.X - us.X;
+        var ody = them.Y - us.Y;
+        obs[16] = Clamp((cos * odx + sin * ody) / side, -1.0, 1.0);
+        obs[17] = Clamp((-sin * odx + cos * ody) / side, -1.0, 1.0);
+
+        var ovx = them.Vx - us.Vx;
+        var ovy = them.Vy - us.Vy;
+        obs[18] = Clamp((cos * ovx + sin * ovy) / maxSpeed, -1.0, 1.0);
+        obs[19] = Clamp((-sin * ovx + cos * ovy) / maxSpeed, -1.0, 1.0);
+        obs[20] = engine.PhysicsBackend.OnStage(them) ? 1.0 : 0.0;
+
+        BlockRuntime? nearestDebuff = null;
+        var bestDebuffDistSq = double.PositiveInfinity;
+        for (var i = 0; i < engine.Blocks.Count; i++)
+        {
+            var b = engine.Blocks[i];
+            if (b.Kind != BlockKind.Debuff || b.Out || !engine.Field.OnPlatform(b.X, b.Y))
+            {
+                continue;
+            }
+            var dx = b.X - us.X;
+            var dy = b.Y - us.Y;
+            var distSq = dx * dx + dy * dy;
+            if (distSq < bestDebuffDistSq)
+            {
+                bestDebuffDistSq = distSq;
+                nearestDebuff = b;
+            }
+        }
+        if (nearestDebuff is not null)
+        {
+            var ddx = nearestDebuff.X - us.X;
+            var ddy = nearestDebuff.Y - us.Y;
+            obs[21] = Clamp((cos * ddx + sin * ddy) / side, -1.0, 1.0);
+            obs[22] = Clamp((-sin * ddx + cos * ddy) / side, -1.0, 1.0);
+            obs[23] = 1.0;
+        }
+
+        if (targetIndex >= 0 && targetIndex < engine.Blocks.Count && !engine.Blocks[targetIndex].Out)
+        {
+            var tb = engine.Blocks[targetIndex];
+            var (pnx, pny) = NearestEdgeOutwardNormal(engine.Field, tb.X, tb.Y, 0.0);
+            obs[24] = Clamp(cos * pnx + sin * pny, -1.0, 1.0);
+            obs[25] = Clamp(-sin * pnx + cos * pny, -1.0, 1.0);
+        }
+
+        return obs;
+    }
+
+    /// <summary>
+    /// v2 归一化动作缩放: [-1,1] 映射到 [-MaxSpeed, +MaxSpeed] 与 [-min(MaxTurnRate, 3.0), +min(MaxTurnRate, 3.0)]。
+    /// </summary>
+    public static (double V, double W) ScaleNormalizedAction(double normV, double normW, VehicleProfile vehicle)
+    {
+        ArgumentNullException.ThrowIfNull(vehicle);
+        var maxSpeed = vehicle.MaxSpeed > 0 ? vehicle.MaxSpeed : 1.5;
+        var maxTurn = Math.Min(vehicle.MaxTurnRate > 0 ? vehicle.MaxTurnRate : 4.0, MaxNormalizedTurnRate);
+        return (Clamp(normV, -1.0, 1.0) * maxSpeed, Clamp(normW, -1.0, 1.0) * maxTurn);
+    }
+
+    /// <summary>
+    /// 确定性台沿安全护盾: 仅衰减/拦截指向台沿外的线速度，不阻挡转向、平行移动或回中。
+    /// </summary>
+    public static (double V, double W) ApplyEdgeSafetyShield(MatchEngine engine, double v, double w)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        var us = engine.Us;
+        if (!engine.PhysicsBackend.OnStage(us) && !(us.WasOn && engine.Field.OnPlatform(us.X, us.Y)))
+        {
+            return (v, w);
+        }
+        var dist = engine.Field.DistToNearestEdge(us.X, us.Y);
+        if (dist >= EdgeShieldSoftMargin)
+        {
+            return (v, w);
+        }
+        var (nx, ny) = NearestEdgeOutwardNormal(engine.Field, us.X, us.Y, EdgeShieldSoftMargin);
+        var headingOut = Math.Cos(us.Th) * nx + Math.Sin(us.Th) * ny;
+        var vOut = v * headingOut;
+        if (vOut <= 0.0)
+        {
+            return (v, w);
+        }
+        var maxSpeed = us.Vehicle.MaxSpeed > 0 ? us.Vehicle.MaxSpeed : 1.5;
+        if (dist < EdgeShieldHardMargin)
+        {
+            var retreatSign = headingOut >= 0.0 ? -1.0 : 1.0;
+            return (retreatSign * EdgeShieldRetreatFraction * maxSpeed, w);
+        }
+        var scale = (dist - EdgeShieldHardMargin) / (EdgeShieldSoftMargin - EdgeShieldHardMargin);
+        return (v * scale, w);
+    }
+
+    /// <summary>
+    /// 返回世界坐标系下指向最近平台台沿外侧的单位法向量；
+    /// <paramref name="cornerBlendMargin"/> &gt; 0 时在角点附近对多条临近台沿按接近度加权融合。
+    /// </summary>
+    public static (double Nx, double Ny) NearestEdgeOutwardNormal(
+        FieldModel field, double x, double y, double cornerBlendMargin = 0.0)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        var (lx, ly) = field.Transform.WorldToLocalPoint(x, y);
+        var dMinX = lx - field.El;
+        var dMaxX = field.Er - lx;
+        var dMinY = ly - field.El;
+        var dMaxY = field.Er - ly;
+
+        double lnx = 0.0;
+        double lny = 0.0;
+        if (cornerBlendMargin > 0.0)
+        {
+            if (dMinX < cornerBlendMargin) lnx -= Math.Max(0.0, cornerBlendMargin - Math.Max(0.0, dMinX));
+            if (dMaxX < cornerBlendMargin) lnx += Math.Max(0.0, cornerBlendMargin - Math.Max(0.0, dMaxX));
+            if (dMinY < cornerBlendMargin) lny -= Math.Max(0.0, cornerBlendMargin - Math.Max(0.0, dMinY));
+            if (dMaxY < cornerBlendMargin) lny += Math.Max(0.0, cornerBlendMargin - Math.Max(0.0, dMaxY));
+            var len = Math.Sqrt(lnx * lnx + lny * lny);
+            if (len > 1e-9)
+            {
+                return field.Transform.LocalToWorldVector(lnx / len, lny / len);
+            }
+        }
+
+        var best = Math.Abs(dMinX);
+        lnx = -1.0;
+        lny = 0.0;
+        var cand = Math.Abs(dMaxX);
+        if (cand < best) { best = cand; lnx = 1.0; lny = 0.0; }
+        cand = Math.Abs(dMinY);
+        if (cand < best) { best = cand; lnx = 0.0; lny = -1.0; }
+        cand = Math.Abs(dMaxY);
+        if (cand < best) { lnx = 0.0; lny = 1.0; }
+        return field.Transform.LocalToWorldVector(lnx, lny);
     }
 
     private static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
