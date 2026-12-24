@@ -58,8 +58,42 @@ public class MatchRunnerExhibitionTests
         Assert.Equal("增益块", result.Exhibition.TargetName);
         Assert.True(result.Exhibition.TargetIndex >= 0);
         Assert.True(result.Ticks > result.Exhibition.EntryTick);
+        Assert.True(result.Exhibition.Retargets >= 0);
+        Assert.True(result.Exhibition.Handbacks >= 0);
+        Assert.True(result.Exhibition.Rehandoffs >= 0);
         Assert.Equal(0, result.UsFaults);
         Assert.Equal(0, result.ThemFaults);
+    }
+
+    [Fact]
+    public void ExhibitionCli_HandoffSummaryIncludesClosedLoopCounters()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var scenarioPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "scenarios", "wushu-ring-2026-mujoco.json"));
+        var originalOut = Console.Out;
+        using var sink = new StringWriter();
+        int code;
+        try
+        {
+            Console.SetOut(sink);
+            code = Program.Main(["match", "--seed", "42", "--duration", "10",
+                "--scenario", scenarioPath, "--start-at", "score_block",
+                "--controller-us", $"\"{EchoControllerExe()}\" rlguard", "--timeout-ms", "500"]);
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+
+        Assert.Equal(0, code);
+        var output = sink.ToString();
+        Assert.Contains("handoff=true", output);
+        Assert.Contains("retargets=", output);
+        Assert.Contains("handbacks=", output);
+        Assert.Contains("rehands=", output);
+        Assert.Contains("faults(us/them)=0/0", output);
     }
 
     [Fact]

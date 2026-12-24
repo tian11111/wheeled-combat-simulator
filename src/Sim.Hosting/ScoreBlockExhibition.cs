@@ -43,6 +43,12 @@ public static class ScoreBlockExhibition
     /// <summary>预推进上限: 4800 tick（与 <c>RlEnvCommand</c> 训练入口同值）。</summary>
     public const int PrerollMaxTicks = 4800;
 
+    /// <summary>闭环展演翻覆交回内置 FSM 前的连续翻覆时长阈值（s，与 FSM FlipEnterSeconds 同值）。</summary>
+    public const double ExhibitionFlipEnterSeconds = 0.5;
+
+    /// <summary>掉台/翻覆/重启后二次交接回 RL 前，需在台上非翻覆连续稳定的 tick 数（0.15s）。</summary>
+    public const int RehandoffStableTicks = 3;
+
     /// <summary>预推进上限内双方内置 FSM 未让我方进入 SCORE_BLOCK。</summary>
     public const string NoScoreBlockReason = "no_score_block";
 
@@ -403,6 +409,245 @@ public static class ScoreBlockExhibition
             (v, w) = ApplyEdgeSafetyShield(engine, v, w);
         }
         return action with { V = v, W = w, ActionSpace = null, EdgeShield = null };
+    }
+
+    /// <summary>
+    /// 返回场上（未出界且中心在平台内）距我方最近的增益块索引；无则返回 -1。
+    /// 距离并列时取最小索引以保证确定性。
+    /// </summary>
+    public static int FindNearestOnStageBuffIndex(MatchEngine engine)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        var us = engine.Us;
+        var bestIndex = -1;
+        var bestDistSq = double.PositiveInfinity;
+        for (var i = 0; i < engine.Blocks.Count; i++)
+        {
+            var b = engine.Blocks[i];
+            if (b.Kind != BlockKind.Buff || b.Out || !engine.Field.OnPlatform(b.X, b.Y))
+            {
+                continue;
+            }
+            var dx = b.X - us.X;
+            var dy = b.Y - us.Y;
+            var distSq = dx * dx + dy * dy;
+            if (distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                bestIndex = i;
+            }
+        }
+        return bestIndex;
+    }
+
+    /// <summary>
+    /// 120s 全场闭环展演会话协调器（零 IO、零时钟、零 RNG），由桌面端
+    /// <c>DesktopLiveDriver</c> 与 CLI <c>MatchRunner</c> 共享。
+    /// 语义：锁定增益块出界时就地切换最近台上增益块；掉台、连续翻覆 0.5s、
+    /// 裁判重启或增益块清零时显式交回内置 FSM（保持外部 RL 子进程待命）；
+    /// 非清块回切后，待台上稳住 3 tick 且仍有增益块时自动二次交接回 RL。
+    /// </summary>
+    public sealed class ExhibitionSession
+    {
+        private Snapshot _latestSnapshot;
+        private double _flipSeconds;
+        private int _stableOnStageTicks;
+        private bool _everSentRlAction;
+
+        public ExhibitionSession(PrerollResult initialHandoff)
+        {
+            if (!initialHandoff.HasTarget)
+            {
+                throw new ArgumentException("Exhibition session requires a valid initial SCORE_BLOCK handoff.",
+                    nameof(initialHandoff));
+            }
+            EntryTick = initialHandoff.EntryTick;
+            InitialTargetIndex = initialHandoff.TargetIndex;
+            CurrentTargetIndex = initialHandoff.TargetIndex;
+            _latestSnapshot = initialHandoff.EntrySnapshot;
+            Active = true;
+        }
+
+        public int EntryTick { get; }
+
+        public int InitialTargetIndex { get; }
+
+        public int CurrentTargetIndex { get; private set; }
+
+        /// <summary>True 表示当前由 RL 策略接管；false 表示当前交由内置 FSM 接管。</summary>
+        public bool Active { get; private set; }
+
+        public int RetargetCount { get; private set; }
+
+        public int HandbackCount { get; private set; }
+
+        public int RehandoffCount { get; private set; }
+
+        /// <summary>最近一次交回 FSM 的原因：<c>drop</c> | <c>flip</c> | <c>no_buff</c> | <c>restart</c>。</summary>
+        public string? LastHandbackReason { get; private set; }
+
+        /// <summary>
+        /// 在每个引擎 tick 之前评估接管权归属。返回 true 表示本 tick 应调用外部 RL
+        /// 策略；返回 false 表示本 tick 传入 <c>null</c> 由内置 FSM 接管（子进程保持在线）。
+        /// </summary>
+        public bool PrepareTick(MatchEngine engine)
+        {
+            ArgumentNullException.ThrowIfNull(engine);
+            var us = engine.Us;
+            if (engine.Done || us.Fsm.State == FsmState.Finished)
+            {
+                return false;
+            }
+
+            if (Active && _everSentRlAction && !us.Fsm.Manual)
+            {
+                Active = false;
+                HandbackCount++;
+                LastHandbackReason = "restart";
+                _flipSeconds = 0.0;
+                _stableOnStageTicks = 0;
+                engine.EmitExhibitionEvent(RoleNames.Us,
+                    "[exhibition] 检测到裁判重启 → 等待内置 FSM 重新登台",
+                    "warn",
+                    EventKind.Restart);
+                return false;
+            }
+
+            var dt = engine.Scenario.Field.TickSeconds;
+            if (Active)
+            {
+                if (!engine.Field.OnPlatform(us.X, us.Y))
+                {
+                    Handback(engine, "drop", ManualReleaseMode.RecoverDrop);
+                    return false;
+                }
+
+                if (engine.PhysicsBackend.IsFlipped(us))
+                {
+                    _flipSeconds += dt;
+                }
+                else
+                {
+                    _flipSeconds = 0.0;
+                }
+                if (_flipSeconds + 1e-9 >= ExhibitionFlipEnterSeconds)
+                {
+                    Handback(engine, "flip", ManualReleaseMode.IncapacitatedFlip);
+                    return false;
+                }
+
+                var targetValid = CurrentTargetIndex >= 0
+                    && CurrentTargetIndex < engine.Blocks.Count
+                    && !engine.Blocks[CurrentTargetIndex].Out
+                    && engine.Field.OnPlatform(engine.Blocks[CurrentTargetIndex].X, engine.Blocks[CurrentTargetIndex].Y);
+                if (!targetValid)
+                {
+                    var next = FindNearestOnStageBuffIndex(engine);
+                    if (next >= 0)
+                    {
+                        CurrentTargetIndex = next;
+                        RetargetCount++;
+                        engine.EmitExhibitionEvent(RoleNames.Us,
+                            $"[exhibition] 目标增益块已出界 → 就地切换最近增益块 #{next + 1}",
+                            data: new { targetIndex = next, retargets = RetargetCount });
+                    }
+                    else
+                    {
+                        CurrentTargetIndex = -1;
+                        Handback(engine, "no_buff", ManualReleaseMode.SearchAfterBlocks);
+                        return false;
+                    }
+                }
+
+                _everSentRlAction = true;
+                return true;
+            }
+
+            var availableBuff = FindNearestOnStageBuffIndex(engine);
+            if (availableBuff < 0)
+            {
+                _stableOnStageTicks = 0;
+                return false;
+            }
+
+            var stableNow = engine.PhysicsBackend.FullOn(us)
+                && engine.Field.OnPlatform(us.X, us.Y)
+                && !engine.PhysicsBackend.IsFlipped(us)
+                && us.Fsm.State != FsmState.Incapacitated;
+            _stableOnStageTicks = stableNow ? _stableOnStageTicks + 1 : 0;
+            if (_stableOnStageTicks >= RehandoffStableTicks)
+            {
+                Active = true;
+                CurrentTargetIndex = availableBuff;
+                RehandoffCount++;
+                _stableOnStageTicks = 0;
+                _flipSeconds = 0.0;
+                _everSentRlAction = true;
+                engine.EmitExhibitionEvent(RoleNames.Us,
+                    $"[exhibition] 重登台稳定 → 二次交接 RL 锁定增益块 #{availableBuff + 1}",
+                    data: new { targetIndex = availableBuff, rehands = RehandoffCount });
+                return true;
+            }
+            return false;
+        }
+
+        public void ObserveSnapshot(Snapshot snapshot)
+        {
+            ArgumentNullException.ThrowIfNull(snapshot);
+            _latestSnapshot = snapshot;
+        }
+
+        public Observation BuildObservation(MatchEngine engine)
+        {
+            ArgumentNullException.ThrowIfNull(engine);
+            var observation = engine.BuildObservation(engine.Us);
+            var field = engine.Scenario.Field;
+            var usOnPlatform = _latestSnapshot.Robots.TryGetValue(RoleNames.Us, out var us) && us.OnPlatform;
+            var timer = _latestSnapshot.Timer;
+            return observation with
+            {
+                RlObservation = ScoreBlockExhibition.BuildObservation(engine, CurrentTargetIndex,
+                    field.Platform, field.MatchDuration, usOnPlatform, timer),
+                RlObservationV2 = ScoreBlockExhibition.BuildObservationV2(engine, CurrentTargetIndex,
+                    field.Platform, field.MatchDuration, usOnPlatform, timer),
+            };
+        }
+
+        public string FormatStatus(MatchEngine engine)
+        {
+            ArgumentNullException.ThrowIfNull(engine);
+            if (Active)
+            {
+                var targetName = CurrentTargetIndex >= 0 && CurrentTargetIndex < engine.Blocks.Count
+                    ? engine.Blocks[CurrentTargetIndex].Name
+                    : "增益块";
+                if (RetargetCount == 0 && HandbackCount == 0 && RehandoffCount == 0)
+                {
+                    return $"展演交接 tick={EntryTick} 目标={targetName}";
+                }
+                return $"展演交接 tick={EntryTick} RL推块中 目标={targetName}"
+                    + $" (切目标×{RetargetCount} 回切×{HandbackCount} 重交×{RehandoffCount})";
+            }
+
+            return LastHandbackReason switch
+            {
+                "drop" => $"展演交接 tick={EntryTick} 已交回FSM·掉台登台中 (回切×{HandbackCount} 重交×{RehandoffCount})",
+                "flip" => $"展演交接 tick={EntryTick} 已交回FSM·翻覆恢复中 (回切×{HandbackCount} 重交×{RehandoffCount})",
+                "no_buff" => $"展演交接 tick={EntryTick} 已交回FSM·增益块已清完 (切目标×{RetargetCount} 回切×{HandbackCount})",
+                "restart" => $"展演交接 tick={EntryTick} 已交回FSM·重启登台中 (回切×{HandbackCount} 重交×{RehandoffCount})",
+                _ => $"展演交接 tick={EntryTick} 已交回FSM (回切×{HandbackCount} 重交×{RehandoffCount})",
+            };
+        }
+
+        private void Handback(MatchEngine engine, string reason, ManualReleaseMode mode)
+        {
+            Active = false;
+            HandbackCount++;
+            LastHandbackReason = reason;
+            _flipSeconds = 0.0;
+            _stableOnStageTicks = 0;
+            engine.ReleaseManualToFsm(RoleNames.Us, mode);
+        }
     }
 
     private static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));

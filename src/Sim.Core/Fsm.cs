@@ -1313,6 +1313,61 @@ public sealed class FsmController
 
     // ---------- main dispatch ----------
 
+    /// <summary>
+    /// Explicitly hands a robot back from <see cref="FsmState.Manual"/> to the built-in FSM.
+    /// Does not alter <see cref="FsmState.Manual"/> timeout/parking behavior when callers simply omit actions.
+    /// </summary>
+    internal bool ReleaseFromManual(RobotRuntime r, ManualReleaseMode mode)
+    {
+        var st = r.Fsm;
+        if (!st.Armed || st.State == FsmState.Finished)
+        {
+            return false;
+        }
+        st.Manual = false;
+        r.DropPending = false;
+        st.ScoreTarget = null;
+        st.ScoreProgressT = 0;
+        r.V = 0;
+        r.W = 0;
+
+        switch (mode)
+        {
+            case ManualReleaseMode.RecoverDrop:
+            {
+                var (lcx, lcy) = _field.Transform.WorldToLocalPoint(r.X, r.Y);
+                st.Rec.FallDir = Math.Atan2(lcy - _field.Center, lcx - _field.Center);
+                st.FlipT = 0;
+                st.UprightT = 0;
+                Log(r, "[exhibition] 掉台 → 交回内置 FSM 恢复登台", "warn", EventKind.Recover);
+                EnterRecoverFor(r, "spin");
+                break;
+            }
+            case ManualReleaseMode.IncapacitatedFlip:
+                st.State = FsmState.Incapacitated;
+                st.Scan.Target = null;
+                st.FlipT = FlipEnterSeconds;
+                st.UprightT = 0;
+                SetAct(r, "翻覆停车: 等待裁判重启");
+                Log(r, "[exhibition] 车体翻覆 → 交回内置 FSM 停车等待重启 (R/T 重启)", "warn", EventKind.Incapacitated);
+                break;
+            case ManualReleaseMode.SearchAfterBlocks:
+                st.FlipT = 0;
+                st.UprightT = 0;
+                Log(r, "[exhibition] 台上增益块已清完 → 交回内置 FSM 接管剩余赛程", kind: EventKind.Fsm);
+                EnterSearchFor(r);
+                if (_physics.BackendId == PhysicsSpec.Mujoco
+                    && _field.DistToNearestEdge(r.X, r.Y) < 0.65)
+                {
+                    st.Scan.Phase = "score_retreat";
+                }
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported manual release mode.");
+        }
+        return true;
+    }
+
     /// <summary>One FSM tick for one robot (crisis gate first, exactly like the legacy fsmTickFor).</summary>
     public void FsmTickFor(RobotRuntime r, double dt)
     {

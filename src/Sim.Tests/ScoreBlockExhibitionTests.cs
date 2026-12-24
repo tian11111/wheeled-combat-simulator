@@ -217,6 +217,196 @@ public class ScoreBlockExhibitionTests
         Assert.Equal(FsmState.Manual, engine.Us.Fsm.State);
     }
 
+    [Fact]
+    public void ExhibitionSession_RetargetsToNearestOnStageBuffWhenLockedBlockScores()
+    {
+        using var engine = MatchEngineHost.Create(Samples.Scenario());
+        engine.Arm();
+        engine.Us.X = 1.9;
+        engine.Us.Y = 1.9;
+        engine.Blocks[0].X = 1.3; engine.Blocks[0].Y = 1.3; engine.Blocks[0].Out = false;
+        engine.Blocks[1].X = 2.0; engine.Blocks[1].Y = 1.9; engine.Blocks[1].Out = false;
+        // Put a closer debuff to verify only Buff blocks are eligible.
+        engine.Blocks[2].X = 1.92; engine.Blocks[2].Y = 1.9; engine.Blocks[2].Out = false;
+        var initial = new ScoreBlockExhibition.PrerollResult(false, null, 10, 0, engine.CommitSnapshot(), 10);
+        var session = new ScoreBlockExhibition.ExhibitionSession(initial);
+
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+        Assert.True(engine.Us.Fsm.Manual);
+        Assert.Equal(0, session.CurrentTargetIndex);
+        Assert.Equal(0, session.RetargetCount);
+
+        engine.Blocks[0].Out = true;
+        Assert.True(session.PrepareTick(engine));
+        Assert.True(session.Active);
+        Assert.Equal(1, session.CurrentTargetIndex);
+        Assert.Equal(1, session.RetargetCount);
+        Assert.Equal(0, session.HandbackCount);
+        Assert.Contains("RL推块中", session.FormatStatus(engine));
+    }
+
+    [Fact]
+    public void ExhibitionSession_HandsBackToFsmSearchWhenAllBuffBlocksCleared()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var engine = MatchEngineHost.Create(MujocoScenario());
+        engine.Arm();
+        var handoff = ScoreBlockExhibition.ArmAndPreroll(engine);
+        Assert.True(handoff.HasTarget);
+
+        var session = new ScoreBlockExhibition.ExhibitionSession(handoff);
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+        Assert.True(engine.Us.Fsm.Manual);
+
+        foreach (var block in engine.Blocks.Where(b => b.Kind == BlockKind.Buff))
+        {
+            block.Out = true;
+        }
+        Assert.False(session.PrepareTick(engine));
+        Assert.False(session.Active);
+        Assert.Equal(1, session.HandbackCount);
+        Assert.Equal("no_buff", session.LastHandbackReason);
+        Assert.False(engine.Us.Fsm.Manual);
+        Assert.Equal(FsmState.Search, engine.Us.Fsm.State);
+        if (engine.Field.DistToNearestEdge(engine.Us.X, engine.Us.Y) < 0.65)
+        {
+            Assert.Equal("score_retreat", engine.Us.Fsm.Scan.Phase);
+        }
+        Assert.Contains("增益块已清完", session.FormatStatus(engine));
+    }
+
+    [Fact]
+    public void ExhibitionSession_HandsBackOnDropAndRehandoffsAfterThreeStableFullOnTicks()
+    {
+        using var engine = MatchEngineHost.Create(Samples.Scenario());
+        engine.Arm();
+        engine.Us.X = 1.9;
+        engine.Us.Y = 1.9;
+        engine.Blocks[0].X = 2.6; engine.Blocks[0].Y = 2.6; engine.Blocks[0].Out = false;
+        engine.Blocks[1].X = 2.1; engine.Blocks[1].Y = 1.9; engine.Blocks[1].Out = false;
+        var initial = new ScoreBlockExhibition.PrerollResult(false, null, 12, 0, engine.CommitSnapshot(), 12);
+        var session = new ScoreBlockExhibition.ExhibitionSession(initial);
+
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+        Assert.True(engine.Us.Fsm.Manual);
+
+        // Simulate robot center leaving platform (drop).
+        engine.Us.X = 0.2;
+        engine.Us.Y = 1.9;
+        Assert.False(session.PrepareTick(engine));
+        Assert.False(session.Active);
+        Assert.Equal(1, session.HandbackCount);
+        Assert.Equal("drop", session.LastHandbackReason);
+        Assert.False(engine.Us.Fsm.Manual);
+        Assert.Equal(FsmState.Recover, engine.Us.Fsm.State);
+        Assert.Contains("掉台登台中", session.FormatStatus(engine));
+
+        // Simulate remount: FullOn && !IsFlipped must hold for 3 consecutive ticks.
+        engine.Us.X = 1.9;
+        engine.Us.Y = 1.9;
+        engine.Us.Th = 0.0;
+        Assert.False(session.PrepareTick(engine)); // tick 1
+        Assert.False(session.Active);
+        Assert.False(session.PrepareTick(engine)); // tick 2
+        Assert.False(session.Active);
+        Assert.True(session.PrepareTick(engine));  // tick 3 -> re-handoff to nearest buff (#1)
+        Assert.True(session.Active);
+        Assert.Equal(1, session.RehandoffCount);
+        Assert.Equal(1, session.CurrentTargetIndex);
+    }
+
+    [Fact]
+    public void ExhibitionSession_FlipDebounce_IgnoresBriefTiltAndHandsBackAtHalfSecond()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var engine = MatchEngineHost.Create(MujocoScenario());
+        engine.Arm();
+        var handoff = ScoreBlockExhibition.ArmAndPreroll(engine);
+        Assert.True(handoff.HasTarget);
+
+        var session = new ScoreBlockExhibition.ExhibitionSession(handoff);
+        var uprightField = engine.PhysicsBackend.GetType().GetField("_upright",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(uprightField);
+        var upright = Assert.IsType<Dictionary<string, double>>(uprightField!.GetValue(engine.PhysicsBackend));
+
+        // Put us in Manual first.
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+        Assert.True(engine.Us.Fsm.Manual);
+
+        // Brief tilt (< 0.5s, 9 ticks = 0.45s) followed by recovery must NOT hand back.
+        upright[RoleNames.Us] = -0.9;
+        for (var i = 0; i < 9; i++)
+        {
+            Assert.True(session.PrepareTick(engine));
+        }
+        upright[RoleNames.Us] = 1.0;
+        Assert.True(session.PrepareTick(engine));
+        Assert.Equal(0, session.HandbackCount);
+
+        // Continuous tilt reaching 0.5s (10 ticks at 0.05s) must hand back to Incapacitated.
+        upright[RoleNames.Us] = -0.9;
+        for (var i = 0; i < 9; i++)
+        {
+            Assert.True(session.PrepareTick(engine));
+        }
+        Assert.False(session.PrepareTick(engine));
+        Assert.False(session.Active);
+        Assert.Equal(1, session.HandbackCount);
+        Assert.Equal("flip", session.LastHandbackReason);
+        Assert.False(engine.Us.Fsm.Manual);
+        Assert.Equal(FsmState.Incapacitated, engine.Us.Fsm.State);
+        Assert.Contains("翻覆恢复中", session.FormatStatus(engine));
+    }
+
+    [Fact]
+    public void ExhibitionSession_ManualRestartHandsBackUntilRemounted()
+    {
+        using var engine = MatchEngineHost.Create(Samples.Scenario());
+        engine.Arm();
+        engine.Us.X = 1.9;
+        engine.Us.Y = 1.9;
+        engine.Blocks[0].Out = false;
+        var initial = new ScoreBlockExhibition.PrerollResult(false, null, 5, 0, engine.CommitSnapshot(), 5);
+        var session = new ScoreBlockExhibition.ExhibitionSession(initial);
+
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+        Assert.True(engine.Us.Fsm.Manual);
+
+        Assert.True(engine.RestartRobot(RoleNames.Us));
+        Assert.False(engine.Us.Fsm.Manual);
+
+        Assert.False(session.PrepareTick(engine));
+        Assert.False(session.Active);
+        Assert.Equal(1, session.HandbackCount);
+        Assert.Equal("restart", session.LastHandbackReason);
+        Assert.Contains("重启登台中", session.FormatStatus(engine));
+    }
+
+    [Fact]
+    public void NormalExternalMode_StillParksSafelyOnNullOrTimeout()
+    {
+        using var engine = MatchEngineHost.Create(Samples.Scenario());
+        engine.Arm();
+        engine.Tick(new RobotAction { V = 0.2, W = 0.1 }, null);
+        Assert.True(engine.Us.Fsm.Manual);
+        Assert.Equal(FsmState.Manual, engine.Us.Fsm.State);
+
+        // Without ReleaseManualToFsm, omitting an external action must park safely in Manual.
+        engine.Tick(null, null);
+        Assert.True(engine.Us.Fsm.Manual);
+        Assert.Equal(FsmState.Manual, engine.Us.Fsm.State);
+        Assert.Equal(0.0, engine.Us.V);
+        Assert.Equal(0.0, engine.Us.W);
+    }
+
     /// <summary>跑一次 rl-env reset, 返回其 obs/entry_tick/target_name（Console 重定向口径同 RlEnvCommandTests）。</summary>
     private static (double[] Obs, int EntryTick, string TargetName) RunRlEnvReset(int seed)
     {

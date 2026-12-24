@@ -75,8 +75,7 @@ public sealed class DesktopLiveDriver : IDisposable
     private bool _handoffDone;
     private string? _handoffReason;
     private int _prerollTicks;
-    private ScoreBlockExhibition.PrerollResult _handoff;
-    private Snapshot? _handoffSnapshot;
+    private ScoreBlockExhibition.ExhibitionSession? _exhibitionSession;
 
     /// <param name="visionFactory">
     /// 每场一次的视觉源工厂(null = 默认 classifyRate 桩): driver 自建引擎, 必须与
@@ -353,10 +352,7 @@ public sealed class DesktopLiveDriver : IDisposable
             themAction = Decide(_themProfile, _themBridge, _engine, _engine.Them);
         }
         var snapshot = _engine.Tick(usAction, themAction);
-        if (_handoffDone)
-        {
-            _handoffSnapshot = snapshot;
-        }
+        _exhibitionSession?.ObserveSnapshot(snapshot);
         PublishSnapshot(snapshot);
         PublishStatus();
     }
@@ -411,8 +407,8 @@ public sealed class DesktopLiveDriver : IDisposable
             AbortHandoff("外部控制器进程在预推进期间退出");
             return;
         }
-        _handoff = new ScoreBlockExhibition.PrerollResult(false, null, entryTick, targetIndex, engine.CommitSnapshot(), _prerollTicks);
-        _handoffSnapshot = _handoff.EntrySnapshot;
+        var handoff = new ScoreBlockExhibition.PrerollResult(false, null, entryTick, targetIndex, engine.CommitSnapshot(), _prerollTicks);
+        _exhibitionSession = new ScoreBlockExhibition.ExhibitionSession(handoff);
         _handoffDone = true;
     }
 
@@ -421,18 +417,19 @@ public sealed class DesktopLiveDriver : IDisposable
         _handoffReason = reason;
         _usBridge?.Dispose();
         _usBridge = null;
-        _handoffSnapshot = null;
+        _exhibitionSession = null;
         PublishStatus();
     }
 
     /// <summary>
     /// 展演我方动作：交接完成前必须 <c>null</c>（任何非 null 动作都会把角色切 Manual，
-    /// FSM 预推进/SCORE_BLOCK 永不发生）；交接后与 CLI 展演同口径注入 11 维观测。
-    /// 未交接（含进程早退/无 SCORE_BLOCK）时回到内置 FSM 语义。
+    /// FSM 预推进/SCORE_BLOCK 永不发生）；交接后委托共享 <see cref="ScoreBlockExhibition.ExhibitionSession"/>
+    /// 闭环驱动（就地切块、掉台/翻覆/重启/清块交回 FSM，重登台稳住 3 tick 二次交接 RL）。
+    /// 外部子进程真崩溃时保留既有故障路径，不静默切回 FSM。
     /// </summary>
     private RobotAction? DecideExhibitionUs()
     {
-        if (_handoffReason is not null || !_handoffDone)
+        if (_handoffReason is not null || !_handoffDone || _exhibitionSession is null)
         {
             return null;
         }
@@ -441,38 +438,20 @@ public sealed class DesktopLiveDriver : IDisposable
         {
             return RobotAction.Zero;
         }
+        if (!bridge.IsRunning)
+        {
+            return ScoreBlockExhibition.ResolveExhibitionAction(
+                _engine!,
+                bridge.Decide(_exhibitionSession.BuildObservation(_engine!)));
+        }
+        if (!_exhibitionSession.PrepareTick(_engine!))
+        {
+            return null;
+        }
         return ScoreBlockExhibition.ResolveExhibitionAction(
             _engine!,
-            bridge.Decide(BuildExhibitionObservation()));
+            bridge.Decide(_exhibitionSession.BuildObservation(_engine!)));
     }
-
-    /// <summary>
-    /// 交接后的我方 obs = 宿主 <see cref="MatchEngine.BuildObservation"/> + 加性
-    /// <c>rlObservation</c>（唯一投影来自 <see cref="ScoreBlockExhibition.BuildObservation"/>，
-    /// 口径与 CLI <c>MatchRunner.BuildExhibitionObservation</c> 逐位一致：车体状态取当前
-    /// 引擎，在台/剩余时间取最近提交帧快照）。
-    /// </summary>
-    private Observation BuildExhibitionObservation()
-    {
-        var engine = _engine!;
-        var observation = engine.BuildObservation(engine.Us);
-        var field = engine.Scenario.Field;
-        var lastSnapshot = _handoffSnapshot;
-        var usOnPlatform = UsOnPlatform(lastSnapshot);
-        var timer = lastSnapshot?.Timer ?? engine.MatchTimer;
-        return observation with
-        {
-            RlObservation = ScoreBlockExhibition.BuildObservation(engine, _handoff.TargetIndex,
-                field.Platform, field.MatchDuration, usOnPlatform, timer),
-            RlObservationV2 = ScoreBlockExhibition.BuildObservationV2(engine, _handoff.TargetIndex,
-                field.Platform, field.MatchDuration, usOnPlatform, timer),
-        };
-    }
-
-    private static bool UsOnPlatform(Snapshot? snapshot)
-        => snapshot is not null
-            && snapshot.Robots.TryGetValue(RoleNames.Us, out var us)
-            && us.OnPlatform;
 
     private static RobotAction? Decide(ControllerProfile profile, ExternalControllerBridge? bridge,
         MatchEngine engine, RobotRuntime robot)
@@ -533,9 +512,7 @@ public sealed class DesktopLiveDriver : IDisposable
         {
             return;
         }
-        var handoff = _handoffDone && _handoff.TargetIndex >= 0 && _handoff.TargetIndex < engine.Blocks.Count
-            ? $"展演交接 tick={_handoff.EntryTick} 目标={engine.Blocks[_handoff.TargetIndex].Name}"
-            : null;
+        var handoff = _exhibitionSession?.FormatStatus(engine);
         var next = new DesktopLiveStatus(
             engine.TickIndex,
             engine.Phase,

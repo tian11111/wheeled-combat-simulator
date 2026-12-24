@@ -18,6 +18,18 @@ public enum FsmState
     Incapacitated,
 }
 
+/// <summary>
+/// Target FSM entry used when explicitly releasing a robot from <see cref="FsmState.Manual"/>
+/// back to the built-in FSM (e.g. closed-loop SCORE_BLOCK exhibition handback).
+/// Normal external-controller timeouts/crashes never call this and keep parking in Manual.
+/// </summary>
+public enum ManualReleaseMode
+{
+    RecoverDrop,
+    IncapacitatedFlip,
+    SearchAfterBlocks,
+}
+
 /// <summary>Legacy wire spelling of an FSM state.</summary>
 public static class FsmStateNames
 {

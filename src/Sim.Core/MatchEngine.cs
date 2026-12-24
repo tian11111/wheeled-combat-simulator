@@ -687,6 +687,35 @@ public sealed class MatchEngine : IDisposable
     private void LogScore(RobotRuntime r, string msg, EventKind kind = EventKind.BlockScore, object? data = null)
         => _events.Emit(kind, r, msg, "score", data);
 
+    private RobotRuntime ResolveRole(string role) => role switch
+    {
+        RoleNames.Us => _us,
+        RoleNames.Them => _them,
+        _ => throw new ArgumentException($"Unknown robot role '{role}'.", nameof(role)),
+    };
+
+    /// <summary>
+    /// Explicitly releases a robot from <see cref="FsmState.Manual"/> back to the built-in FSM.
+    /// Does not affect normal external-controller timeout/null parking semantics in <see cref="StepSimExt"/>.
+    /// </summary>
+    public bool ReleaseManualToFsm(string role, ManualReleaseMode mode)
+    {
+        var robot = ResolveRole(role);
+        _events.Tick = TickIndex + 1;
+        return _fsm.ReleaseFromManual(robot, mode);
+    }
+
+    /// <summary>
+    /// Emits an exhibition lifecycle event stamped to the upcoming tick snapshot.
+    /// </summary>
+    public void EmitExhibitionEvent(string role, string message, string? cls = null,
+        EventKind kind = EventKind.Fsm, object? data = null)
+    {
+        var robot = ResolveRole(role);
+        _events.Tick = TickIndex + 1;
+        _events.Emit(kind, robot, message, cls, data);
+    }
+
     // ---------- main tick ----------
 
     /// <summary>

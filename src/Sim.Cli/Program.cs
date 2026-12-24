@@ -302,6 +302,9 @@ public static class Program
                 ? $" exhibition=true gateEvidenceEligible={exhibition.GateEvidenceEligible.ToString().ToLowerInvariant()}"
                   + $" handoff={exhibition.Handoff.ToString().ToLowerInvariant()} entryTick={exhibition.EntryTick}"
                   + $" target={exhibition.TargetName ?? "-"}"
+                  + (exhibition.Handoff
+                      ? $" retargets={exhibition.Retargets} handbacks={exhibition.Handbacks} rehands={exhibition.Rehandoffs}"
+                      : "")
                   + (exhibition.Reason is { } reason ? $" reason={reason}" : "")
                 : ""));
     }
