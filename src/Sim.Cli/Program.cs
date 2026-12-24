@@ -73,6 +73,9 @@ public static class Program
         /// <summary>`--start-at score_block`: SCORE_BLOCK 展演（非门禁证据），默认关。</summary>
         public string? StartAt { get; init; }
 
+        /// <summary>`--exhibition-fallback`: 展演清块后我方内置接管风格（builtin|guardian|aggressor|rusher）。</summary>
+        public string? ExhibitionFallback { get; init; }
+
         public bool StartAtScoreBlock => StartAt == "score_block";
 
         public Scenario BuildScenario(long seed)
@@ -120,6 +123,7 @@ public static class Program
             TimeoutMs = TimeoutMs,
             Events = Events,
             StartAtScoreBlock = startAtScoreBlock,
+            ExhibitionFallback = startAtScoreBlock ? ExhibitionFallback : null,
             DomainRandomization = domainRandomization,
         };
     }
@@ -177,6 +181,7 @@ public static class Program
             Events = args.Contains("--events"),
             Out = Get("--out"),
             StartAt = Get("--start-at"),
+            ExhibitionFallback = Get("--exhibition-fallback"),
             Stats = args.Contains("--stats"),
         };
     }
@@ -316,6 +321,21 @@ public static class Program
             Console.Error.WriteLine($"--start-at only supports 'score_block', got '{options.StartAt}'");
             return 2;
         }
+        if (options.ExhibitionFallback is not null)
+        {
+            if (!options.StartAtScoreBlock)
+            {
+                Console.Error.WriteLine("--exhibition-fallback requires --start-at score_block");
+                return 2;
+            }
+            if (!ScoreBlockExhibition.IsValidExhibitionFallback(options.ExhibitionFallback))
+            {
+                Console.Error.WriteLine(
+                    $"invalid --exhibition-fallback '{options.ExhibitionFallback}' "
+                    + $"(expected: {string.Join("|", ScoreBlockExhibition.ExhibitionFallbackControllers)})");
+                return 2;
+            }
+        }
         if (ValidateBuiltinOverrides(options.BuiltinUs, options.BuiltinThem,
                 options.ControllerUs, options.ControllerThem) is { } builtinErr)
         {
@@ -377,6 +397,11 @@ public static class Program
         {
             // 回放身份建在整场动作流上: 从半场开始的录制不可复现。
             Console.Error.WriteLine("--start-at is only supported by 'match' (replay-record records a full match)");
+            return 2;
+        }
+        if (options.ExhibitionFallback is not null)
+        {
+            Console.Error.WriteLine("--exhibition-fallback is only supported by 'match --start-at score_block'");
             return 2;
         }
         if (ValidateBuiltinOverrides(options.BuiltinUs, options.BuiltinThem,

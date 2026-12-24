@@ -19,7 +19,7 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 from stable_baselines3 import PPO
 
-from gym_env import OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
+from gym_env import DR_MODES, OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
 from splits import TRAIN_EPISODE_SEEDS
 from train_artifacts import sha256_file
 from train_config import TRAIN_SEED
@@ -53,6 +53,8 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
         opponent_pool=args_dict["opponent_pool"],  # type: ignore[arg-type]
         us_pack=args_dict["us_pack"],  # type: ignore[arg-type]
         them_pack=args_dict["them_pack"],  # type: ignore[arg-type]
+        dr=str(args_dict.get("dr", "off")),
+        dr_buckets=int(args_dict.get("dr_buckets", 0)),
     ) as env:
         for seed in seeds:
             obs, info = env.reset(seed=seed)
@@ -157,6 +159,8 @@ def main() -> None:
     parser.add_argument("--opponent-pool", default="builtin,aggressor,rusher,guardian")
     parser.add_argument("--us-pack", default=None)
     parser.add_argument("--them-pack", default=None)
+    parser.add_argument("--dr", default="off", choices=list(DR_MODES))
+    parser.add_argument("--dr-buckets", type=int, default=0)
     parser.add_argument("--reward", default="combat-v1", choices=list(REWARD_VARIANTS))
     parser.add_argument("--net-arch", default="128,128")
     parser.add_argument("--epochs", type=int, default=30)
@@ -215,6 +219,8 @@ def main() -> None:
             "opponent_pool": args.opponent_pool,
             "us_pack": args.us_pack,
             "them_pack": args.them_pack,
+            "dr": args.dr,
+            "dr_buckets": args.dr_buckets,
             "reward": args.reward,
             "gamma": args.gamma,
             "max_speed": max_speed,
@@ -413,6 +419,11 @@ def main() -> None:
         "epochs": args.epochs,
         "score_weight": args.score_weight,
         "init_std": args.init_std,
+        "dr": args.dr,
+        "dr_buckets": args.dr_buckets,
+        "opponent_pool": args.opponent_pool,
+        "us_pack": args.us_pack,
+        "them_pack": args.them_pack,
         "actor_train_mse": round(actor_train_mse, 6),
         "actor_val_mse": round(best_actor_val, 6),
         "best_actor_epoch": best_actor_epoch,

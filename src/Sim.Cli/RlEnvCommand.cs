@@ -77,6 +77,8 @@ public static class RlEnvCommand
         var opponentPool = new List<string>();
         string? usPack = null;
         string? themPack = null;
+        var drMode = DrModeOff;
+        var drBuckets = 0;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--scenario" && i + 1 < args.Length) scenarioPath = args[i + 1];
@@ -142,6 +144,25 @@ public static class RlEnvCommand
                 }
                 themPack = args[++i];
             }
+            else if (args[i] == "--dr")
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    EmitError("missing value for --dr (expected off|mild|heavy|mixed)");
+                    return 2;
+                }
+                drMode = args[++i];
+            }
+            else if (args[i] == "--dr-buckets")
+            {
+                if (i + 1 >= args.Length
+                    || !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out drBuckets)
+                    || drBuckets < 0)
+                {
+                    EmitError("invalid --dr-buckets (expected a non-negative integer)");
+                    return 2;
+                }
+            }
             else if (args[i] == "--duration" && i + 1 < args.Length
                 && !TryParseDuration(args[i + 1], out duration, out var durationError))
             {
@@ -161,6 +182,11 @@ public static class RlEnvCommand
             EmitError($"unknown --reward '{rewardVariant}' (expected '{RewardV4}'/'{RewardAggressionV1}'/'{RewardAggressionV2}'/'{RewardAggressionV3}'/'{RewardCombatV1}')");
             return 2;
         }
+        if (drMode is not (DrModeOff or DrModeMild or DrModeHeavy or DrModeMixed))
+        {
+            EmitError($"unknown --dr '{drMode}' (expected 'off'/'mild'/'heavy'/'mixed')");
+            return 2;
+        }
 
         var factory = new MujocoTrainingPhysicsBackendFactory();
         MatchEngine? engine = null;
@@ -173,6 +199,8 @@ public static class RlEnvCommand
             OpponentPool = opponentPool,
             UsPack = usPack,
             ThemPack = themPack,
+            DrMode = drMode,
+            DrBuckets = drBuckets,
         };
         try
         {
@@ -354,6 +382,9 @@ public static class RlEnvCommand
         public IReadOnlyList<string> OpponentPool = Array.Empty<string>();
         public string? UsPack;
         public string? ThemPack;
+        public string DrMode = DrModeOff;
+        public int DrBuckets;
+        public string EffectiveDrPreset = DrModeOff;
 
         /// <summary>aggression-v3 / combat-v1 怠工惩罚状态: 目标块台沿距离已达新低 / 连续无进展 tick 数。</summary>
         public double CampingBaselineEdge = double.NaN;
@@ -388,41 +419,74 @@ public static class RlEnvCommand
     private static bool HasV2Info(EpisodeState state) =>
         state.RewardVariant == RewardCombatV1 || state.ObsProfile == ObsProfileV2 || state.EdgeShield;
 
+    private const string DrModeOff = "off";
+    private const string DrModeMild = "mild";
+    private const string DrModeHeavy = "heavy";
+    private const string DrModeMixed = "mixed";
+
+    internal static string ResolveDrPreset(string drMode, int drSeed) => drMode switch
+    {
+        DrModeOff => DrModeOff,
+        DrModeMild => DrModeMild,
+        DrModeHeavy => DrModeHeavy,
+        DrModeMixed => (Math.Abs((long)drSeed) % 10) switch
+        {
+            < 3 => DrModeOff,   // 30% nominal
+            < 8 => DrModeMild,  // 50% mild
+            _ => DrModeHeavy,   // 20% heavy
+        },
+        _ => throw new ArgumentException($"Unsupported DR mode '{drMode}'.", nameof(drMode)),
+    };
+
     private static Scenario EpisodeScenario(string basePath, int seed, double duration, EpisodeState state)
     {
         var scenario = ProtocolJson.Deserialize<Scenario>(File.ReadAllText(basePath))
                       ?? throw new InvalidOperationException($"scenario '{basePath}' failed to deserialize");
         scenario = scenario with { Seed = seed, Field = scenario.Field with { MatchDuration = duration } };
-        if (state.OpponentPool.Count == 0 && string.IsNullOrEmpty(state.UsPack) && string.IsNullOrEmpty(state.ThemPack))
+        if (state.OpponentPool.Count > 0 || !string.IsNullOrEmpty(state.UsPack) || !string.IsNullOrEmpty(state.ThemPack))
+        {
+            var vehicles = scenario.Vehicles is not null
+                ? new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal)
+                : new Dictionary<string, VehicleProfile>(StringComparer.Ordinal);
+            if (state.OpponentPool.Count > 0)
+            {
+                var opponent = state.OpponentPool[(int)(Math.Abs((long)seed) % state.OpponentPool.Count)];
+                var them = vehicles.TryGetValue(RoleNames.Them, out var existingThem) && existingThem is not null
+                    ? existingThem
+                    : VehicleProfile.Default;
+                vehicles[RoleNames.Them] = them with { Controller = opponent };
+            }
+            if (!string.IsNullOrEmpty(state.UsPack))
+            {
+                var us = vehicles.TryGetValue(RoleNames.Us, out var existingUs) && existingUs is not null
+                    ? existingUs
+                    : VehicleProfile.Default;
+                vehicles[RoleNames.Us] = us with { CollisionPack = state.UsPack };
+            }
+            if (!string.IsNullOrEmpty(state.ThemPack))
+            {
+                var them = vehicles.TryGetValue(RoleNames.Them, out var existingThem) && existingThem is not null
+                    ? existingThem
+                    : VehicleProfile.Default;
+                vehicles[RoleNames.Them] = them with { CollisionPack = state.ThemPack };
+            }
+            scenario = scenario with { Vehicles = vehicles };
+        }
+
+        if (state.DrMode == DrModeOff)
+        {
+            state.EffectiveDrPreset = DrModeOff;
+            return scenario;
+        }
+        var drSeed = state.DrBuckets > 0 ? (int)(Math.Abs((long)seed) % state.DrBuckets) : seed;
+        var effectivePreset = ResolveDrPreset(state.DrMode, drSeed);
+        state.EffectiveDrPreset = effectivePreset;
+        if (effectivePreset == DrModeOff)
         {
             return scenario;
         }
-        var vehicles = scenario.Vehicles is not null
-            ? new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal)
-            : new Dictionary<string, VehicleProfile>(StringComparer.Ordinal);
-        if (state.OpponentPool.Count > 0)
-        {
-            var opponent = state.OpponentPool[(int)(Math.Abs((long)seed) % state.OpponentPool.Count)];
-            var them = vehicles.TryGetValue(RoleNames.Them, out var existingThem) && existingThem is not null
-                ? existingThem
-                : VehicleProfile.Default;
-            vehicles[RoleNames.Them] = them with { Controller = opponent };
-        }
-        if (!string.IsNullOrEmpty(state.UsPack))
-        {
-            var us = vehicles.TryGetValue(RoleNames.Us, out var existingUs) && existingUs is not null
-                ? existingUs
-                : VehicleProfile.Default;
-            vehicles[RoleNames.Us] = us with { CollisionPack = state.UsPack };
-        }
-        if (!string.IsNullOrEmpty(state.ThemPack))
-        {
-            var them = vehicles.TryGetValue(RoleNames.Them, out var existingThem) && existingThem is not null
-                ? existingThem
-                : VehicleProfile.Default;
-            vehicles[RoleNames.Them] = them with { CollisionPack = state.ThemPack };
-        }
-        return scenario with { Vehicles = vehicles };
+        var (derived, _) = DomainRandomizer.Apply(scenario, effectivePreset, drSeed, matchIndex: 0);
+        return derived;
     }
 
     private static (double[] Obs, Dictionary<string, object?> Info) Reset(
@@ -852,6 +916,10 @@ public static class RlEnvCommand
             info["edge_shield_triggers"] = state.EdgeShieldTriggers;
             info["opponent_controller"] = state.Scenario.Vehicles?.GetValueOrDefault(RoleNames.Them)?.Controller
                                           ?? VehicleControllers.BuiltIn;
+        }
+        if (state.DrMode != DrModeOff)
+        {
+            info["dr_preset"] = state.EffectiveDrPreset;
         }
         return info;
     }

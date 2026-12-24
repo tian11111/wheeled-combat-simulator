@@ -21,6 +21,8 @@ MAX_POLICY_TICKS = 2400
 OBSERVATION_DIMS = {"v1": 11, "v2": 26}
 #: Supported reward variants.
 REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1")
+#: Supported domain-randomization modes for rl-env.
+DR_MODES = ("off", "mild", "heavy", "mixed")
 
 
 #: Portable-SDK install locations, newest first. Only existing files are used.
@@ -70,7 +72,8 @@ class ScoreBlockEnv(gym.Env):
                  max_policy_ticks: int = MAX_POLICY_TICKS, trace: bool = False,
                  reward: str = "v4", obs_profile: str = "v1",
                  edge_shield: bool = False, opponent_pool: Optional[str] = None,
-                 us_pack: Optional[str] = None, them_pack: Optional[str] = None):
+                 us_pack: Optional[str] = None, them_pack: Optional[str] = None,
+                 dr: str = "off", dr_buckets: int = 0):
         super().__init__()
         if seed_pool is not None and not seed_pool:
             raise ValueError("seed_pool must contain at least one seed")
@@ -97,6 +100,12 @@ class ScoreBlockEnv(gym.Env):
         self._opponent_pool = opponent_pool
         self._us_pack = us_pack
         self._them_pack = them_pack
+        self._dr = str(dr)
+        if self._dr not in DR_MODES:
+            raise ValueError(f"unknown dr mode: {self._dr!r}")
+        self._dr_buckets = int(dr_buckets)
+        if self._dr_buckets < 0:
+            raise ValueError("dr_buckets must be non-negative")
         self.action_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
         self.observation_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(self._obs_dim,), dtype=np.float32)
         self._reward = str(reward)
@@ -117,6 +126,10 @@ class ScoreBlockEnv(gym.Env):
             cmd += ["--us-pack", str(self._us_pack)]
         if self._them_pack:
             cmd += ["--them-pack", str(self._them_pack)]
+        if self._dr != "off":
+            cmd += ["--dr", self._dr]
+        if self._dr_buckets > 0:
+            cmd += ["--dr-buckets", str(self._dr_buckets)]
         if self._max_policy_ticks != MAX_POLICY_TICKS:
             cmd += ["--max-policy-ticks", str(self._max_policy_ticks)]
         self._proc = subprocess.Popen(

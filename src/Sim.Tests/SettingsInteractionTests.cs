@@ -397,7 +397,7 @@ public sealed class SettingsInteractionTests
     }
 
     /// <summary>Validate 区域里 "settings: " 字面量的对照数量 (模板增删必须先改映射并更新此数)。</summary>
-    private const int ValidateTemplateCount = 35;
+    private const int ValidateTemplateCount = 37;
 
     private static List<string> ScanValidateMessageLiterals()
     {
@@ -519,6 +519,45 @@ public sealed class SettingsInteractionTests
             Assert.True(ids.Count >= 2, $"MakeOption 调用缺少 (label,id) 元组: {call}");
             Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
         }
+    }
+
+    [Fact]
+    public void FallbackController_CountsInDiffAndLocalizesValidationErrors()
+    {
+        var left = Base() with
+        {
+            UsController = new ControllerProfile
+            {
+                Mode = ControllerModes.ExternalExhibition,
+                Command = "py runner.py",
+                TimeoutMs = 500,
+                FallbackController = null,
+            },
+        };
+        var sameBuiltin = left with
+        {
+            UsController = left.UsController with { FallbackController = ControllerModes.BuiltIn },
+        };
+        var guardian = left with
+        {
+            UsController = left.UsController with { FallbackController = ControllerModes.Guardian },
+        };
+        Assert.True(DesktopSettingsDiff.MatchRelevantEqual(left, sameBuiltin));
+        Assert.False(DesktopSettingsDiff.MatchRelevantEqual(left, guardian));
+
+        var badUs = left with
+        {
+            UsController = left.UsController with { FallbackController = "invalid" },
+        };
+        var usErr = Assert.Single(badUs.Validate());
+        Assert.Contains("只能为 builtin / guardian / aggressor / rusher", SettingsValidationMessages.Localize(usErr));
+
+        var badThem = Base() with
+        {
+            ThemController = new ControllerProfile { FallbackController = ControllerModes.Guardian },
+        };
+        var themErr = Assert.Single(badThem.Validate());
+        Assert.Contains("仅支持我方控制器", SettingsValidationMessages.Localize(themErr));
     }
 
     /// <summary>扫出源码里所有 <paramref name="name"/>+(...) 调用 (括号配平), 含嵌套参数。</summary>

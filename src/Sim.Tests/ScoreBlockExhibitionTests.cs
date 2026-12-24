@@ -407,6 +407,85 @@ public class ScoreBlockExhibitionTests
         Assert.Equal(0.0, engine.Us.W);
     }
 
+    [Fact]
+    public void ExhibitionSession_FallbackController_SwitchesStyleAndAvoidsDebuffInAttack()
+    {
+        using var engine = MatchEngineHost.Create(Samples.Scenario());
+        engine.Arm();
+        engine.Us.X = 1.6;
+        engine.Us.Y = 1.9;
+        engine.Us.Th = 0.0;
+        engine.Them.X = 2.4;
+        engine.Them.Y = 1.9;
+        // Keep one buff on stage for the initial active tick so we enter Manual normally.
+        foreach (var b in engine.Blocks)
+        {
+            b.Out = b.Kind != BlockKind.Buff;
+        }
+        var buffIndex = engine.Blocks.ToList().FindIndex(b => b.Kind == BlockKind.Buff);
+        var debuff = engine.Blocks.First(b => b.Kind == BlockKind.Debuff);
+        debuff.X = 1.95;
+        debuff.Y = 1.9;
+        debuff.Out = false;
+
+        var initial = new ScoreBlockExhibition.PrerollResult(false, null, 5, buffIndex, engine.CommitSnapshot(), 5);
+        var session = new ScoreBlockExhibition.ExhibitionSession(initial, VehicleControllers.Aggressor);
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+        Assert.True(engine.Us.Fsm.Manual);
+
+        // Now clear all buffs -> hands back to FSM with aggressor fallback + AvoidDebuffInAttack.
+        foreach (var b in engine.Blocks.Where(b => b.Kind == BlockKind.Buff))
+        {
+            b.Out = true;
+        }
+        Assert.False(session.PrepareTick(engine));
+        Assert.Equal("no_buff", session.LastHandbackReason);
+        Assert.Contains("已交回FSM(aggressor)·增益块已清完", session.FormatStatus(engine));
+        Assert.False(engine.Us.Fsm.Manual);
+        Assert.Equal(FsmState.Search, engine.Us.Fsm.State);
+
+        // Advance into Attack state with debuff directly ahead -> must steer around it.
+        engine.Us.Fsm.State = FsmState.Attack;
+        engine.Us.Fsm.AttackT = 0;
+        engine.Us.X = 1.6;
+        engine.Us.Y = 1.9;
+        engine.Us.Th = 0.0;
+        engine.Them.X = 2.4;
+        engine.Them.Y = 1.9;
+        debuff.X = 1.95;
+        debuff.Y = 1.9;
+        debuff.Out = false;
+        engine.Tick(null, null);
+        Assert.Contains("绕行规避(攻势避减益块)", engine.Us.Fsm.Action);
+    }
+
+    [Fact]
+    public void StandardAggressor_WithoutExhibitionFallback_KeepsOriginalAttackBehavior()
+    {
+        var baseScenario = Samples.Scenario();
+        var vehicles = new Dictionary<string, VehicleProfile>(baseScenario.Vehicles, StringComparer.Ordinal)
+        {
+            [RoleNames.Us] = baseScenario.Vehicles[RoleNames.Us] with { Controller = VehicleControllers.Aggressor },
+        };
+        using var engine = MatchEngineHost.Create(baseScenario with { Vehicles = vehicles });
+        engine.Arm();
+        engine.Us.X = 1.6;
+        engine.Us.Y = 1.9;
+        engine.Us.Th = 0.0;
+        engine.Them.X = 2.4;
+        engine.Them.Y = 1.9;
+        var debuff = engine.Blocks.First(b => b.Kind == BlockKind.Debuff);
+        debuff.X = 1.95;
+        debuff.Y = 1.9;
+        debuff.Out = false;
+        engine.Us.Fsm.State = FsmState.Attack;
+        engine.Us.Fsm.AttackT = 0;
+
+        engine.Tick(null, null);
+        Assert.DoesNotContain("攻势避减益块", engine.Us.Fsm.Action);
+    }
+
     /// <summary>跑一次 rl-env reset, 返回其 obs/entry_tick/target_name（Console 重定向口径同 RlEnvCommandTests）。</summary>
     private static (double[] Obs, int EntryTick, string TargetName) RunRlEnvReset(int seed)
     {

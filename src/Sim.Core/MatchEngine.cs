@@ -698,11 +698,11 @@ public sealed class MatchEngine : IDisposable
     /// Explicitly releases a robot from <see cref="FsmState.Manual"/> back to the built-in FSM.
     /// Does not affect normal external-controller timeout/null parking semantics in <see cref="StepSimExt"/>.
     /// </summary>
-    public bool ReleaseManualToFsm(string role, ManualReleaseMode mode)
+    public bool ReleaseManualToFsm(string role, ManualReleaseMode mode, string? fallbackController = null)
     {
         var robot = ResolveRole(role);
         _events.Tick = TickIndex + 1;
-        return _fsm.ReleaseFromManual(robot, mode);
+        return _fsm.ReleaseFromManual(robot, mode, fallbackController);
     }
 
     /// <summary>

@@ -32,7 +32,7 @@ public sealed class MujocoPhysicsBackendFactory : IPhysicsBackendFactory
         return new MujocoPhysicsBackend(context, _inPlaceTurnCompensation, wheelContact: wheelContact);
     }
 
-    private static WheelContactOptions ResolveWheelContact(PhysicsBackendContext context)
+    internal static WheelContactOptions ResolveWheelContact(PhysicsBackendContext context)
     {
         var physics = context.Scenario.Physics;
         if (physics is null || (physics.WheelSlideFrictionScale is null && physics.WheelLateralFrictionScale is null))

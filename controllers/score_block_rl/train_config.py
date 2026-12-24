@@ -25,6 +25,7 @@ TRAIN_CONFIG_FIELDS = (
     "steps", "out", "train_seed", "n_envs", "dotnet", "cli_dll", "scenario",
     "reward", "checkpoint_interval",
     "obs_profile", "edge_shield", "opponent_pool", "us_pack", "them_pack",
+    "dr", "dr_buckets",
     "init_model", "net_arch", "ent_coef", "max_policy_ticks",
     "learning_rate", "target_kl",
 )
@@ -32,6 +33,7 @@ TRAIN_CONFIG_FIELDS = (
 #: 与 train.py --reward 的 choices 保持一致 (argparse 不校验默认值, 这里显式校验)。
 REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1")
 OBS_PROFILE_CHOICES = ("v1", "v2")
+DR_CHOICES = ("off", "mild", "heavy", "mixed")
 
 #: 冻结的历史默认值 (单环境 PPO 档), 与 train.py 原常量同值。
 TRAIN_SEED = 20260925
@@ -40,8 +42,8 @@ DEFAULT_STEPS = 500_000
 DEFAULT_CLI_DLL = "src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll"
 DEFAULT_SCENARIO = "scenarios/wushu-ring-2026-mujoco.json"
 
-_INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_policy_ticks")
-_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile")
+_INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_policy_ticks", "dr_buckets")
+_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile", "dr")
 _OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "init_model", "net_arch")
 _BOOL_FIELDS = ("edge_shield",)
 _OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "target_kl")
@@ -90,6 +92,12 @@ def load_train_config(path: Path) -> dict[str, object]:
     if obs_profile is not None and obs_profile not in OBS_PROFILE_CHOICES:
         raise ValueError(
             f"字段 'obs_profile' 必须是 {', '.join(OBS_PROFILE_CHOICES)} 之一, 收到 {obs_profile!r}")
+    dr = values.get("dr")
+    if dr is not None and dr not in DR_CHOICES:
+        raise ValueError(f"字段 'dr' 必须是 {', '.join(DR_CHOICES)} 之一, 收到 {dr!r}")
+    dr_buckets = values.get("dr_buckets")
+    if dr_buckets is not None and dr_buckets < 0:
+        raise ValueError("字段 'dr_buckets' 不能为负数")
     return values
 
 
@@ -129,6 +137,11 @@ def build_argument_parser(config: dict[str, object] | None = None) -> argparse.A
                         help="optional vehicle collision pack id for us")
     parser.add_argument("--them-pack", default=values.get("them_pack"),
                         help="optional vehicle collision pack id for them")
+    parser.add_argument("--dr", default=values.get("dr", "off"),
+                        choices=list(DR_CHOICES),
+                        help="domain randomization mode: off|mild|heavy|mixed")
+    parser.add_argument("--dr-buckets", type=int, default=values.get("dr_buckets", 0),
+                        help="deterministic DR bucket count (0 = per-seed DR)")
     parser.add_argument("--init-model", default=values.get("init_model"),
                         help="optional SB3 PPO checkpoint zip to warm-start from")
     parser.add_argument("--net-arch", default=values.get("net_arch"),

@@ -44,7 +44,7 @@ from pathlib import Path
 
 from stable_baselines3 import PPO
 
-from gym_env import MAX_POLICY_TICKS, OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
+from gym_env import DR_MODES, MAX_POLICY_TICKS, OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
 from splits import (
     DEVELOPMENT_V4,
     FINAL_HOLDOUT_V4,
@@ -475,6 +475,8 @@ def main() -> None:
     parser.add_argument("--opponent-pool", default=None)
     parser.add_argument("--us-pack", default=None)
     parser.add_argument("--them-pack", default=None)
+    parser.add_argument("--dr", default="off", choices=list(DR_MODES))
+    parser.add_argument("--dr-buckets", type=int, default=0)
     parser.add_argument("--reward", default="v4", choices=list(REWARD_VARIANTS))
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
@@ -579,7 +581,8 @@ def main() -> None:
                        seed_pool=selection.seeds, reward=args.reward,
                        obs_profile=args.obs_profile, edge_shield=args.edge_shield,
                        opponent_pool=args.opponent_pool, us_pack=args.us_pack,
-                       them_pack=args.them_pack) as env:
+                       them_pack=args.them_pack,
+                       dr=args.dr, dr_buckets=args.dr_buckets) as env:
         # The built-in FSM path never consumes the policy, so one baseline run
         # per seed is valid evidence for every model in this sweep.
         fsm_rows = [run_episode(env, seed, None, use_fsm_baseline=True)
@@ -638,6 +641,8 @@ def main() -> None:
         "opponent_pool": args.opponent_pool,
         "us_pack": args.us_pack,
         "them_pack": args.them_pack,
+        "dr": args.dr,
+        "dr_buckets": args.dr_buckets,
         "reward": args.reward,
         "cli_dll": str(cli_dll),
         "cli_dll_sha256": sha256_file(cli_dll),

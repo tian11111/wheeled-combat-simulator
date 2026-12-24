@@ -242,6 +242,14 @@ public static class SettingsValidationMessages
             {
                 return $"{role}本地里程计/IMU 模式不受支持：只能为 none / wheel_odom / wheel_odom_imu。";
             }
+            if (body == "themController.fallbackController is only supported for usController.")
+            {
+                return "清块后接管风格目前仅支持我方控制器（usController）。";
+            }
+            if (body == $"{name}.fallbackController must be 'builtin', 'guardian', 'aggressor' or 'rusher'.")
+            {
+                return $"{role}清块后接管风格不受支持：只能为 builtin / guardian / aggressor / rusher。";
+            }
         }
         return null;
     }

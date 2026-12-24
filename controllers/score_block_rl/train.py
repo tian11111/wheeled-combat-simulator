@@ -202,6 +202,7 @@ def make_env_factory(dotnet: str, cli_dll: Path, scenario: Path,
                      reward: str = "v4", obs_profile: str = "v1",
                      edge_shield: bool = False, opponent_pool: str | None = None,
                      us_pack: str | None = None, them_pack: str | None = None,
+                     dr: str = "off", dr_buckets: int = 0,
                      max_policy_ticks: int = MAX_POLICY_TICKS):
     """Return a cloudpickle-compatible subprocess worker initializer."""
     def create():
@@ -210,7 +211,8 @@ def make_env_factory(dotnet: str, cli_dll: Path, scenario: Path,
                              max_policy_ticks=max_policy_ticks,
                              reward=reward, obs_profile=obs_profile,
                              edge_shield=edge_shield, opponent_pool=opponent_pool,
-                             us_pack=us_pack, them_pack=them_pack)
+                             us_pack=us_pack, them_pack=them_pack,
+                             dr=dr, dr_buckets=dr_buckets)
     return create
 
 
@@ -249,6 +251,8 @@ def main() -> None:
         parser.error("--train-seed must be an unsigned 32-bit integer")
     if args.max_policy_ticks <= 0:
         parser.error("--max-policy-ticks must be positive")
+    if args.dr_buckets < 0:
+        parser.error("--dr-buckets must be non-negative")
     try:
         n_steps, checkpoint_calls = resolve_vector_config(args.n_envs, args.checkpoint_interval)
         net_arch = _parse_net_arch(args.net_arch)
@@ -304,7 +308,8 @@ def main() -> None:
                             max_policy_ticks=args.max_policy_ticks,
                             reward=args.reward, obs_profile=args.obs_profile,
                             edge_shield=args.edge_shield, opponent_pool=args.opponent_pool,
-                            us_pack=args.us_pack, them_pack=args.them_pack)
+                            us_pack=args.us_pack, them_pack=args.them_pack,
+                            dr=args.dr, dr_buckets=args.dr_buckets)
         monitored_env = Monitor(env, filename=str(monitor_path), info_keywords=INFO_LOG_FIELDS)
     else:
         vector_env = SubprocVecEnv(
@@ -314,6 +319,7 @@ def main() -> None:
                               reward=args.reward, obs_profile=args.obs_profile,
                               edge_shield=args.edge_shield, opponent_pool=args.opponent_pool,
                               us_pack=args.us_pack, them_pack=args.them_pack,
+                              dr=args.dr, dr_buckets=args.dr_buckets,
                               max_policy_ticks=args.max_policy_ticks)
              for index in range(args.n_envs)],
             start_method="spawn")
@@ -364,6 +370,8 @@ def main() -> None:
         "opponent_pool": args.opponent_pool,
         "us_pack": args.us_pack,
         "them_pack": args.them_pack,
+        "dr": args.dr,
+        "dr_buckets": args.dr_buckets,
         "init_model": str(init_model_path) if init_model_path is not None else None,
         "net_arch": net_arch,
         "ent_coef_override": args.ent_coef,

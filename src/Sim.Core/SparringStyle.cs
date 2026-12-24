@@ -42,6 +42,9 @@ public sealed record SparringStyle
 
     public double EvadeSpeed { get; init; } = 0.90;
 
+    /// <summary>仅在展演清块后非默认接管模式下启用：攻势与绕行避让台上减益块（默认 false，不影响既有预设与回放）。</summary>
+    public bool AvoidDebuffInAttack { get; init; }
+
     /// <summary>默认内置 FSM（短路路径，逐位不变）。</summary>
     public static SparringStyle Default { get; } = new();
 

@@ -132,5 +132,7 @@ public static class DesktopSettingsDiff
             && (left?.CameraPreset ?? Sim.Protocol.CameraPresets.Off)
                 == (right?.CameraPreset ?? Sim.Protocol.CameraPresets.Off)
             && (left?.LocalMotionMode ?? Sim.Protocol.LocalMotionModes.None)
-                == (right?.LocalMotionMode ?? Sim.Protocol.LocalMotionModes.None);
+                == (right?.LocalMotionMode ?? Sim.Protocol.LocalMotionModes.None)
+            && (left?.FallbackController ?? ControllerModes.BuiltIn)
+                == (right?.FallbackController ?? ControllerModes.BuiltIn);
 }

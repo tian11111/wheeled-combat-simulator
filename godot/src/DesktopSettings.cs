@@ -83,6 +83,9 @@ public sealed record ControllerProfile
     /// <summary>分角色相对里程计/IMU 预设（null/none = 关闭；wheel_odom | wheel_odom_imu）。</summary>
     public string? LocalMotionMode { get; init; }
 
+    /// <summary>展演清块后我方内置接管风格（null/builtin = 默认；guardian | aggressor | rusher）。</summary>
+    public string? FallbackController { get; init; }
+
     public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal)
         || string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
 
@@ -479,6 +482,18 @@ public sealed record DesktopSettings
                 && !LocalMotionModes.IsKnown(profile.LocalMotionMode))
             {
                 yield return $"settings: {name}.localMotionMode must be 'none', 'wheel_odom' or 'wheel_odom_imu'.";
+            }
+            if (!string.IsNullOrEmpty(profile.FallbackController))
+            {
+                if (name == "themController")
+                {
+                    yield return "settings: themController.fallbackController is only supported for usController.";
+                }
+                else if (profile.FallbackController is not (ControllerModes.BuiltIn or ControllerModes.Guardian
+                    or ControllerModes.Aggressor or ControllerModes.Rusher))
+                {
+                    yield return $"settings: {name}.fallbackController must be 'builtin', 'guardian', 'aggressor' or 'rusher'.";
+                }
             }
         }
 

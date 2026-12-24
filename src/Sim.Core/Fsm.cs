@@ -148,7 +148,7 @@ public sealed class FsmController
     private readonly Func<RobotRuntime, bool>? _onAutoRestart;
     private readonly RobotRuntime _us;
     private readonly RobotRuntime _them;
-    private readonly SparringStyle _usStyle;
+    private SparringStyle _usStyle;
     private readonly SparringStyle _themStyle;
 
     public FsmController(FieldModel field, IPhysicsBackend physics, SimParameters parameters, Func<double> rng,
@@ -1089,7 +1089,11 @@ public sealed class FsmController
             {
                 SetAct(r, "绕行规避(减益块)");
                 sc.T += dt;
-                var d = _blocks.FirstOrDefault(b => b.Kind == BlockKind.Debuff);
+                var style = StyleFor(r);
+                var avoidAware = !style.IsDefault && style.AvoidDebuffInAttack;
+                var d = avoidAware
+                    ? FindNearestOnStageDebuff(r)
+                    : _blocks.FirstOrDefault(b => b.Kind == BlockKind.Debuff);
                 if (d is null || !_field.OnPlatform(d.X, d.Y))
                 {
                     Log(r, "[fsm] 绕行: 减益块消失 → 继续扫描");
@@ -1103,9 +1107,31 @@ public sealed class FsmController
                 {
                     n = 1;
                 }
-                var gx = d.X + pvx / n * 0.7 * sc.Side;
-                var gy = d.Y + pvy / n * 0.7 * sc.Side;
-                var style = StyleFor(r);
+                double gx;
+                double gy;
+                if (avoidAware)
+                {
+                    var center = _field.CenterWorld;
+                    var x1 = d.X + pvx / n * 0.7;
+                    var y1 = d.Y + pvy / n * 0.7;
+                    var x2 = d.X - pvx / n * 0.7;
+                    var y2 = d.Y - pvy / n * 0.7;
+                    if (Js.Hypot(x1 - center.X, y1 - center.Y) <= Js.Hypot(x2 - center.X, y2 - center.Y))
+                    {
+                        gx = x1;
+                        gy = y1;
+                    }
+                    else
+                    {
+                        gx = x2;
+                        gy = y2;
+                    }
+                }
+                else
+                {
+                    gx = d.X + pvx / n * 0.7 * sc.Side;
+                    gy = d.Y + pvy / n * 0.7 * sc.Side;
+                }
                 DriveToward(r, (gx, gy), style.IsDefault ? 0.9 : style.EvadeSpeed, 2.0);
                 if (Js.Hypot(gx - r.X, gy - r.Y) < 0.25 || sc.T > 4 * TimeScale(r))
                 {
@@ -1161,10 +1187,97 @@ public sealed class FsmController
             EnterSearchFor(r);
             return;
         }
+        if (!style.IsDefault && style.AvoidDebuffInAttack
+            && TrySteerAroundDebuffInAttack(r, o, style))
+        {
+            return;
+        }
         var d = Js.Hypot(o.X - r.X, o.Y - r.Y);
         SetAct(r, d < 0.42 ? "全速推进(推对手, 逼近边缘)" : "全速推进(追击对手)");
         DriveToward(r, (o.X, o.Y), style.IsDefault ? 1.25 : style.AttackSpeed,
             style.IsDefault ? 2.5 : style.AttackTurnW);
+    }
+
+    private BlockRuntime? FindNearestOnStageDebuff(RobotRuntime r)
+    {
+        BlockRuntime? best = null;
+        var bestDistSq = double.PositiveInfinity;
+        foreach (var b in _blocks)
+        {
+            if (b.Kind != BlockKind.Debuff || b.Out || !_field.OnPlatform(b.X, b.Y))
+            {
+                continue;
+            }
+            var dx = b.X - r.X;
+            var dy = b.Y - r.Y;
+            var dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                best = b;
+            }
+        }
+        return best;
+    }
+
+    private bool TrySteerAroundDebuffInAttack(RobotRuntime r, RobotRuntime opp, SparringStyle style)
+    {
+        var oppDx = opp.X - r.X;
+        var oppDy = opp.Y - r.Y;
+        var distToOpp = Js.Hypot(oppDx, oppDy);
+        if (distToOpp < 1e-6)
+        {
+            return false;
+        }
+        var dirX = oppDx / distToOpp;
+        var dirY = oppDy / distToOpp;
+        var headX = Math.Cos(r.Th);
+        var headY = Math.Sin(r.Th);
+
+        BlockRuntime? blocker = null;
+        var bestDist = double.PositiveInfinity;
+        foreach (var b in _blocks)
+        {
+            if (b.Kind != BlockKind.Debuff || b.Out || !_field.OnPlatform(b.X, b.Y))
+            {
+                continue;
+            }
+            var bx = b.X - r.X;
+            var by = b.Y - r.Y;
+            var dist = Js.Hypot(bx, by);
+            var along = bx * dirX + by * dirY;
+            var perp = -bx * dirY + by * dirX;
+            var headingDot = bx * headX + by * headY;
+            var blocksCharge = along > 0 && along < Math.Min(distToOpp, 0.55) && Math.Abs(perp) < 0.24;
+            var closeAhead = dist < 0.28 && headingDot > 0;
+            if ((blocksCharge || closeAhead) && dist < bestDist)
+            {
+                bestDist = dist;
+                blocker = b;
+            }
+        }
+        if (blocker is null)
+        {
+            return false;
+        }
+
+        var perpX = -dirY;
+        var perpY = dirX;
+        const double offset = 0.36;
+        const double margin = 0.30;
+        var center = _field.CenterWorld;
+        var p1 = (X: blocker.X + perpX * offset, Y: blocker.Y + perpY * offset);
+        var p2 = (X: blocker.X - perpX * offset, Y: blocker.Y - perpY * offset);
+        var chosen = Js.Hypot(p1.X - center.X, p1.Y - center.Y) <= Js.Hypot(p2.X - center.X, p2.Y - center.Y)
+            ? p1
+            : p2;
+        var (lx, ly) = _field.Transform.WorldToLocalPoint(chosen.X, chosen.Y);
+        lx = Js.Clamp(lx, _field.El + margin, _field.Er - margin);
+        ly = Js.Clamp(ly, _field.El + margin, _field.Er - margin);
+        var wp = _field.Transform.LocalToWorldPoint(lx, ly);
+        SetAct(r, "绕行规避(攻势避减益块)");
+        DriveToward(r, wp, Math.Min(style.AttackSpeed, 0.90), style.AttackTurnW);
+        return true;
     }
 
     private bool ReturnFromMujocoScoreEdge(RobotRuntime r, BlockRuntime target)
@@ -1317,7 +1430,7 @@ public sealed class FsmController
     /// Explicitly hands a robot back from <see cref="FsmState.Manual"/> to the built-in FSM.
     /// Does not alter <see cref="FsmState.Manual"/> timeout/parking behavior when callers simply omit actions.
     /// </summary>
-    internal bool ReleaseFromManual(RobotRuntime r, ManualReleaseMode mode)
+    internal bool ReleaseFromManual(RobotRuntime r, ManualReleaseMode mode, string? fallbackController = null)
     {
         var st = r.Fsm;
         if (!st.Armed || st.State == FsmState.Finished)
@@ -1352,9 +1465,17 @@ public sealed class FsmController
                 Log(r, "[exhibition] 车体翻覆 → 交回内置 FSM 停车等待重启 (R/T 重启)", "warn", EventKind.Incapacitated);
                 break;
             case ManualReleaseMode.SearchAfterBlocks:
+            {
                 st.FlipT = 0;
                 st.UprightT = 0;
-                Log(r, "[exhibition] 台上增益块已清完 → 交回内置 FSM 接管剩余赛程", kind: EventKind.Fsm);
+                var styleTag = "";
+                if (r.IsUs && !string.IsNullOrWhiteSpace(fallbackController)
+                    && !string.Equals(fallbackController, VehicleControllers.BuiltIn, StringComparison.Ordinal))
+                {
+                    _usStyle = SparringStyle.ForController(fallbackController) with { AvoidDebuffInAttack = true };
+                    styleTag = $"({fallbackController})";
+                }
+                Log(r, $"[exhibition] 台上增益块已清完 → 交回内置 FSM{styleTag} 接管剩余赛程", kind: EventKind.Fsm);
                 EnterSearchFor(r);
                 if (_physics.BackendId == PhysicsSpec.Mujoco
                     && _field.DistToNearestEdge(r.X, r.Y) < 0.65)
@@ -1362,6 +1483,7 @@ public sealed class FsmController
                     st.Scan.Phase = "score_retreat";
                 }
                 break;
+            }
             default:
                 throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported manual release mode.");
         }

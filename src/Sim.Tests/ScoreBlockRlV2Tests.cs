@@ -503,6 +503,64 @@ for line in sys.stdin:
         }
     }
 
+    [Fact]
+    public void TrainingPhysicsFactory_EvictsLruModelsAtCapacityLimit()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var baseScenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var factory = new Sim.Mujoco.MujocoTrainingPhysicsBackendFactory(maxCachedModels: 2);
+        try
+        {
+            foreach (var scale in new[] { 0.85, 1.0, 1.15, 1.3 })
+            {
+                var sc = baseScenario with
+                {
+                    Physics = baseScenario.Physics! with { WheelSlideFrictionScale = scale },
+                };
+                using var engine = MatchEngineHost.Create(sc, null, factory);
+                engine.Arm();
+                engine.Tick();
+                Assert.InRange(factory.CachedModelCount, 1, 2);
+            }
+            Assert.Equal(4, factory.CompileCount);
+            Assert.Equal(2, factory.CachedModelCount);
+        }
+        finally
+        {
+            factory.ReleaseAll();
+        }
+        Assert.Equal(0, factory.CachedModelCount);
+    }
+
+    [Fact]
+    public void RlEnv_DrMixedWithBuckets_ReturnsDeterministicPresetAndFinite26DimObs()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var scenarioPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "scenarios", "wushu-ring-2026-mujoco-v2.json"));
+        var lines = RunRlEnv(
+            ["--scenario", scenarioPath, "--obs-profile", "v2", "--edge-shield", "--reward", "combat-v1",
+             "--dr", "mixed", "--dr-buckets", "4"],
+            "{\"op\":\"reset\",\"seed\":100}\n{\"op\":\"reset\",\"seed\":104}\n{\"op\":\"close\"}\n");
+
+        var resets = lines.Where(l => l.Contains("\"type\":\"reset\"")).ToArray();
+        Assert.Equal(2, resets.Length);
+        using var r1 = JsonDocument.Parse(resets[0]);
+        using var r2 = JsonDocument.Parse(resets[1]);
+        var p1 = r1.RootElement.GetProperty("info").GetProperty("dr_preset").GetString();
+        var p2 = r2.RootElement.GetProperty("info").GetProperty("dr_preset").GetString();
+        Assert.Equal(p1, p2);
+        Assert.Contains(p1, new[] { "off", "mild", "heavy" });
+        foreach (var doc in new[] { r1, r2 })
+        {
+            var obs = doc.RootElement.GetProperty("obs").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            Assert.Equal(26, obs.Length);
+            Assert.All(obs, v => Assert.True(double.IsFinite(v) && v is >= -1.0 and <= 1.0));
+        }
+    }
+
     private static string[] RunRlEnv(string[] args, string stdinText)
     {
         var originalIn = Console.In;

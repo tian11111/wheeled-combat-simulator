@@ -49,6 +49,19 @@ public static class ScoreBlockExhibition
     /// <summary>掉台/翻覆/重启后二次交接回 RL 前，需在台上非翻覆连续稳定的 tick 数（0.15s）。</summary>
     public const int RehandoffStableTicks = 3;
 
+    /// <summary>展演清块后允许的我方内置接管风格白名单。</summary>
+    public static readonly string[] ExhibitionFallbackControllers =
+    [
+        VehicleControllers.BuiltIn,
+        VehicleControllers.Guardian,
+        VehicleControllers.Aggressor,
+        VehicleControllers.Rusher,
+    ];
+
+    public static bool IsValidExhibitionFallback(string? value)
+        => string.IsNullOrWhiteSpace(value)
+            || ExhibitionFallbackControllers.Contains(value.Trim(), StringComparer.Ordinal);
+
     /// <summary>预推进上限内双方内置 FSM 未让我方进入 SCORE_BLOCK。</summary>
     public const string NoScoreBlockReason = "no_score_block";
 
@@ -454,16 +467,26 @@ public static class ScoreBlockExhibition
         private int _stableOnStageTicks;
         private bool _everSentRlAction;
 
-        public ExhibitionSession(PrerollResult initialHandoff)
+        public ExhibitionSession(PrerollResult initialHandoff, string? fallbackController = null)
         {
             if (!initialHandoff.HasTarget)
             {
                 throw new ArgumentException("Exhibition session requires a valid initial SCORE_BLOCK handoff.",
                     nameof(initialHandoff));
             }
+            if (!IsValidExhibitionFallback(fallbackController))
+            {
+                throw new ArgumentException(
+                    $"Unsupported exhibition fallback controller '{fallbackController}'. "
+                    + $"Expected one of: {string.Join("|", ExhibitionFallbackControllers)}.",
+                    nameof(fallbackController));
+            }
             EntryTick = initialHandoff.EntryTick;
             InitialTargetIndex = initialHandoff.TargetIndex;
             CurrentTargetIndex = initialHandoff.TargetIndex;
+            FallbackController = string.IsNullOrWhiteSpace(fallbackController)
+                ? VehicleControllers.BuiltIn
+                : fallbackController.Trim();
             _latestSnapshot = initialHandoff.EntrySnapshot;
             Active = true;
         }
@@ -471,6 +494,8 @@ public static class ScoreBlockExhibition
         public int EntryTick { get; }
 
         public int InitialTargetIndex { get; }
+
+        public string FallbackController { get; }
 
         public int CurrentTargetIndex { get; private set; }
 
@@ -633,7 +658,9 @@ public static class ScoreBlockExhibition
             {
                 "drop" => $"展演交接 tick={EntryTick} 已交回FSM·掉台登台中 (回切×{HandbackCount} 重交×{RehandoffCount})",
                 "flip" => $"展演交接 tick={EntryTick} 已交回FSM·翻覆恢复中 (回切×{HandbackCount} 重交×{RehandoffCount})",
-                "no_buff" => $"展演交接 tick={EntryTick} 已交回FSM·增益块已清完 (切目标×{RetargetCount} 回切×{HandbackCount})",
+                "no_buff" => FallbackController != VehicleControllers.BuiltIn
+                    ? $"展演交接 tick={EntryTick} 已交回FSM({FallbackController})·增益块已清完 (切目标×{RetargetCount} 回切×{HandbackCount})"
+                    : $"展演交接 tick={EntryTick} 已交回FSM·增益块已清完 (切目标×{RetargetCount} 回切×{HandbackCount})",
                 "restart" => $"展演交接 tick={EntryTick} 已交回FSM·重启登台中 (回切×{HandbackCount} 重交×{RehandoffCount})",
                 _ => $"展演交接 tick={EntryTick} 已交回FSM (回切×{HandbackCount} 重交×{RehandoffCount})",
             };
@@ -646,7 +673,8 @@ public static class ScoreBlockExhibition
             LastHandbackReason = reason;
             _flipSeconds = 0.0;
             _stableOnStageTicks = 0;
-            engine.ReleaseManualToFsm(RoleNames.Us, mode);
+            engine.ReleaseManualToFsm(RoleNames.Us, mode,
+                mode == ManualReleaseMode.SearchAfterBlocks ? FallbackController : null);
         }
     }
 

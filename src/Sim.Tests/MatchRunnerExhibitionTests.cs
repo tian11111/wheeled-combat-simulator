@@ -97,6 +97,56 @@ public class MatchRunnerExhibitionTests
     }
 
     [Fact]
+    public void ExhibitionCli_FallbackFlag_ValidatesAndPassesThrough()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var scenarioPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "scenarios", "wushu-ring-2026-mujoco.json"));
+        var originalOut = Console.Out;
+        var originalErr = Console.Error;
+        try
+        {
+            using (var sinkOut = new StringWriter())
+            using (var sinkErr = new StringWriter())
+            {
+                Console.SetOut(sinkOut);
+                Console.SetError(sinkErr);
+                var missingStartAt = Program.Main(["match", "--seed", "42", "--duration", "5",
+                    "--exhibition-fallback", "guardian"]);
+                Assert.Equal(2, missingStartAt);
+            }
+            using (var sinkOut = new StringWriter())
+            using (var sinkErr = new StringWriter())
+            {
+                Console.SetOut(sinkOut);
+                Console.SetError(sinkErr);
+                var badFallback = Program.Main(["match", "--seed", "42", "--duration", "5",
+                    "--start-at", "score_block", "--exhibition-fallback", "bogus"]);
+                Assert.Equal(2, badFallback);
+            }
+            using (var sinkOut = new StringWriter())
+            using (var sinkErr = new StringWriter())
+            {
+                Console.SetOut(sinkOut);
+                Console.SetError(sinkErr);
+                var ok = Program.Main(["match", "--seed", "42", "--duration", "10",
+                    "--scenario", scenarioPath, "--start-at", "score_block",
+                    "--exhibition-fallback", "guardian",
+                    "--controller-us", $"\"{EchoControllerExe()}\" rlguard", "--timeout-ms", "500"]);
+                Assert.Equal(0, ok);
+                Assert.Contains("handoff=true", sinkOut.ToString());
+                Assert.Contains("faults(us/them)=0/0", sinkOut.ToString());
+            }
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Console.SetError(originalErr);
+        }
+    }
+
+    [Fact]
     public void ExhibitionRunner_WithoutScoreBlock_ReturnsSummaryWithoutCallingThePolicy()
     {
         // 三块全部落在台下: FSM 永远不会进入 SCORE_BLOCK; 2 s 赛时让比赛在 guard 内结束。

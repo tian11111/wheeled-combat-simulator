@@ -408,7 +408,7 @@ public sealed class DesktopLiveDriver : IDisposable
             return;
         }
         var handoff = new ScoreBlockExhibition.PrerollResult(false, null, entryTick, targetIndex, engine.CommitSnapshot(), _prerollTicks);
-        _exhibitionSession = new ScoreBlockExhibition.ExhibitionSession(handoff);
+        _exhibitionSession = new ScoreBlockExhibition.ExhibitionSession(handoff, _usProfile.FallbackController);
         _handoffDone = true;
     }
 

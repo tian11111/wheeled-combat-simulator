@@ -126,6 +126,9 @@ internal static class MatchRunner
         /// </summary>
         public bool StartAtScoreBlock { get; init; }
 
+        /// <summary>展演清块后交回我方的内置接管风格（null/builtin = 原样默认）。</summary>
+        public string? ExhibitionFallback { get; init; }
+
         /// <summary>Optional DR audit summary attached to MatchEngine for ReplayHeader persistence.</summary>
         public DomainRandomizationSummary? DomainRandomization { get; init; }
     }
@@ -181,7 +184,7 @@ internal static class MatchRunner
                         Exhibition = new ExhibitionSummary(false, preroll.Reason, preroll.EntryTick, -1, null),
                     };
                 }
-                exhibitionSession = new ScoreBlockExhibition.ExhibitionSession(preroll);
+                exhibitionSession = new ScoreBlockExhibition.ExhibitionSession(preroll, options.ExhibitionFallback);
                 if (options.Events)
                 {
                     Console.WriteLine($"[handoff] tick={preroll.EntryTick} target={engine.Blocks[preroll.TargetIndex].Name}"

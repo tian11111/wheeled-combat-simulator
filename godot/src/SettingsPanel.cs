@@ -84,6 +84,8 @@ public partial class SettingsPanel : Control
     private OptionButton? _usObsMode;
     private OptionButton? _usCameraPreset;
     private OptionButton? _usLocalMotion;
+    private Control? _usFallbackRow;
+    private OptionButton? _usFallback;
     private Button? _usPreflight;
     private Label? _usPreflightResult;
     private OptionButton? _themMode;
@@ -1015,6 +1017,19 @@ public partial class SettingsPanel : Control
         root.AddChild(command);
         if (role == RoleNames.Us)
         {
+            var fallbackRow = new HBoxContainer();
+            fallbackRow.AddThemeConstantOverride("separation", 8);
+            root.AddChild(fallbackRow);
+            AddLabel(fallbackRow, "清块后接管", 11, Secondary, new Vector2(72, 0));
+            var fallback = MakeOption(
+                ("默认内置 (builtin)", ControllerModes.BuiltIn),
+                ("稳健守台 (guardian)", ControllerModes.Guardian),
+                ("激进推人 (aggressor)", ControllerModes.Aggressor),
+                ("极速清块 (rusher)", ControllerModes.Rusher));
+            fallback.TooltipText = "仅外部 RL 展演模式生效：台上增益块全部清完交回 FSM 后的接管风格（非默认风格自动启用攻势避减益块）。";
+            fallbackRow.AddChild(fallback);
+            _usFallbackRow = fallbackRow;
+            _usFallback = fallback;
             mode.ItemSelected += _ => UpdateUsControllerPlaceholder();
         }
 
@@ -1092,6 +1107,10 @@ public partial class SettingsPanel : Control
         _usCommand.PlaceholderText = modeId == ControllerModes.ExternalExhibition
             ? SettingsText.ControllerCommandPlaceholderExhibition
             : SettingsText.ControllerCommandPlaceholderUs;
+        if (_usFallbackRow is not null)
+        {
+            _usFallbackRow.Visible = modeId == ControllerModes.ExternalExhibition;
+        }
     }
 
     private void RequestPreflight(string role, OptionButton mode, LineEdit command, SpinBox timeout,
@@ -1345,6 +1364,7 @@ public partial class SettingsPanel : Control
             }
         }
         LoadController(settings.UsController, _usMode, _usCommand, _usTimeout, _usObsMode, _usCameraPreset, _usLocalMotion);
+        SelectById(_usFallback, settings.UsController?.FallbackController ?? ControllerModes.BuiltIn);
         LoadController(settings.ThemController, _themMode, _themCommand, _themTimeout, _themObsMode, _themCameraPreset, _themLocalMotion);
         UpdateUsControllerPlaceholder();
         if (_drPreset is not null)
@@ -1481,7 +1501,7 @@ public partial class SettingsPanel : Control
                 ProcessCommand = _visionProcessCommand?.Text.Trim() ?? "",
                 MaxAgeMs = _visionMaxAge?.Value ?? LiveVisionBridge.DefaultMaxAgeMs,
             },
-            UsController = ReadController(_usMode, _usCommand, _usTimeout, _usObsMode, _usCameraPreset, _usLocalMotion),
+            UsController = ReadController(_usMode, _usCommand, _usTimeout, _usObsMode, _usCameraPreset, _usLocalMotion, _usFallback),
             ThemController = ReadController(_themMode, _themCommand, _themTimeout, _themObsMode, _themCameraPreset, _themLocalMotion),
             // 批2: 全跟随/全开 = null (不落盘新字段, 与老配置逐位等价)。
             MatchOverrides = ReadMatchOverridesDraft(),
@@ -1503,11 +1523,12 @@ public partial class SettingsPanel : Control
     }
 
     private static ControllerProfile ReadController(OptionButton? mode, LineEdit? command, SpinBox? timeout,
-        OptionButton? obsMode, OptionButton? cameraPreset, OptionButton? localMotion)
+        OptionButton? obsMode, OptionButton? cameraPreset, OptionButton? localMotion, OptionButton? fallback = null)
     {
         var obs = GetSelectedId(obsMode, ObservationModes.Privileged);
         var cam = GetSelectedId(cameraPreset, CameraPresets.Off);
         var lm = GetSelectedId(localMotion, LocalMotionModes.None);
+        var fb = fallback is null ? ControllerModes.BuiltIn : GetSelectedId(fallback, ControllerModes.BuiltIn);
         return new ControllerProfile
         {
             Mode = GetSelectedId(mode, ControllerModes.BuiltIn),
@@ -1516,6 +1537,7 @@ public partial class SettingsPanel : Control
             ObservationMode = obs == ObservationModes.Privileged ? null : obs,
             CameraPreset = cam == CameraPresets.Off ? null : cam,
             LocalMotionMode = lm == LocalMotionModes.None ? null : lm,
+            FallbackController = fb == ControllerModes.BuiltIn ? null : fb,
         };
     }
 
