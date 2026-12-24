@@ -164,7 +164,49 @@ public static class ProtocolJson
                 note = RobotAction.NormalizeNote(noteElement.GetString());
             }
 
-            action = new RobotAction { V = v, W = w, RequestId = requestId, Note = note };
+            string? actionSpace = null;
+            if (document.RootElement.TryGetProperty("actionSpace", out var actionSpaceElement))
+            {
+                if (actionSpaceElement.ValueKind == JsonValueKind.Null)
+                {
+                    actionSpace = null;
+                }
+                else if (actionSpaceElement.ValueKind == JsonValueKind.String)
+                {
+                    var candidate = actionSpaceElement.GetString();
+                    if (!RobotActionSpaces.IsKnown(candidate))
+                    {
+                        throw new JsonException($"unsupported actionSpace '{candidate}'.");
+                    }
+                    actionSpace = candidate;
+                }
+                else
+                {
+                    throw new JsonException("actionSpace must be a string or null.");
+                }
+            }
+
+            bool? edgeShield = null;
+            if (document.RootElement.TryGetProperty("edgeShield", out var edgeShieldElement))
+            {
+                edgeShield = edgeShieldElement.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    JsonValueKind.Null => null,
+                    _ => throw new JsonException("edgeShield must be a boolean or null."),
+                };
+            }
+
+            action = new RobotAction
+            {
+                V = v,
+                W = w,
+                RequestId = requestId,
+                Note = note,
+                ActionSpace = actionSpace,
+                EdgeShield = edgeShield,
+            };
             return true;
         }
         catch (JsonException ex)

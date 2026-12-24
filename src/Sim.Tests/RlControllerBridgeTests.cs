@@ -150,6 +150,54 @@ public class RlControllerBridgeTests
             $"dead controller must not burn the full 5000 ms timeout (took {elapsed.TotalMilliseconds:0} ms)");
     }
 
+    [Fact]
+    public void RlObservationV2_IsSerializedAdditivelyAndOmittedWhenNull()
+    {
+        var values26 = Enumerable.Range(0, 26).Select(i => (i - 12) / 26.0).ToArray();
+        var withV2 = Samples.Observation() with { RequestId = 9, RlObservationV2 = values26 };
+        var json = ProtocolJson.Serialize(withV2);
+        using (var doc = System.Text.Json.JsonDocument.Parse(json))
+        {
+            var actual = doc.RootElement.GetProperty("rlObservationV2")
+                .EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            Assert.Equal(values26, actual);
+        }
+
+        var legacyJson = ProtocolJson.Serialize(Samples.Observation() with { RequestId = 9 });
+        Assert.DoesNotContain("rlObservationV2", legacyJson);
+        Assert.Null(ProtocolJson.Deserialize<Observation>(legacyJson).RlObservationV2);
+
+        ProtocolValidator.EnsureValid(withV2);
+        var bad = (double[])values26.Clone();
+        bad[25] = double.PositiveInfinity;
+        Assert.Throws<ProtocolValidationException>(() =>
+            ProtocolValidator.EnsureValid(Samples.Observation() with { RequestId = 9, RlObservationV2 = bad }));
+    }
+
+    [Fact]
+    public void ActionLine_ParsesOptionalActionSpaceAndEdgeShieldAndRejectsInvalidValues()
+    {
+        Assert.True(ProtocolJson.TryParseActionLine(
+            "{\"v\":0.5,\"w\":-0.25,\"requestId\":3,\"actionSpace\":\"normalized_v2\",\"edgeShield\":true}",
+            out var parsed, out var err), err);
+        Assert.NotNull(parsed);
+        Assert.Equal(RobotActionSpaces.NormalizedV2, parsed!.ActionSpace);
+        Assert.True(parsed.EdgeShield);
+        ProtocolValidator.EnsureValid(parsed);
+
+        Assert.True(ProtocolJson.TryParseActionLine(
+            "{\"v\":0.2,\"w\":0.1,\"requestId\":4}", out var legacy, out err), err);
+        Assert.Null(legacy!.ActionSpace);
+        Assert.Null(legacy.EdgeShield);
+
+        Assert.False(ProtocolJson.TryParseActionLine(
+            "{\"v\":0.2,\"w\":0.1,\"actionSpace\":\"unknown\"}", out _, out _));
+        Assert.False(ProtocolJson.TryParseActionLine(
+            "{\"v\":0.2,\"w\":0.1,\"edgeShield\":\"yes\"}", out _, out _));
+        Assert.Throws<ProtocolValidationException>(() =>
+            ProtocolValidator.EnsureValid(new RobotAction { V = 0, W = 0, ActionSpace = "bad" }));
+    }
+
     private static ExternalControllerBridge Start(string mode, double timeoutMs)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "EchoController.exe");

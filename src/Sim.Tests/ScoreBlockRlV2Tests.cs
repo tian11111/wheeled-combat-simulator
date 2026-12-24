@@ -402,6 +402,107 @@ public class ScoreBlockRlV2Tests
         }
     }
 
+    [Fact]
+    public void ResolveExhibitionAction_HandlesV1PassThroughV2ScalingEdgeShieldAndClearsMetadata()
+    {
+        var v2Scenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var legacyScenario = LoadScenario("wushu-ring-2026.json") with { Vehicles = v2Scenario.Vehicles };
+        using var engine = MatchEngineHost.Create(legacyScenario);
+        engine.Arm();
+        engine.Us.WasOn = true;
+        engine.Us.X = 1.90;
+        engine.Us.Y = 1.90;
+        engine.Us.Th = 0.0;
+
+        // Legacy physical action passes through untouched.
+        var physical = new RobotAction { V = 0.3, W = -0.4, RequestId = "1" };
+        Assert.Same(physical, ScoreBlockExhibition.ResolveExhibitionAction(engine, physical));
+
+        // v2 normalized scaling maps [-1,1] via vehicle limits and clears metadata.
+        var scaled = ScoreBlockExhibition.ResolveExhibitionAction(engine, new RobotAction
+        {
+            V = 0.5,
+            W = -0.5,
+            RequestId = "2",
+            ActionSpace = RobotActionSpaces.NormalizedV2,
+            EdgeShield = true,
+        });
+        Assert.Equal(0.204, scaled.V, 6);
+        Assert.Equal(-1.5, scaled.W, 6);
+        Assert.Null(scaled.ActionSpace);
+        Assert.Null(scaled.EdgeShield);
+        Assert.Equal("2", scaled.RequestId);
+
+        // Near +X edge facing outward: hard shield forces reverse retreat.
+        engine.Us.X = 3.04;
+        var shielded = ScoreBlockExhibition.ResolveExhibitionAction(engine, new RobotAction
+        {
+            V = 1.0,
+            W = 0.0,
+            RequestId = "3",
+            ActionSpace = RobotActionSpaces.NormalizedV2,
+            EdgeShield = true,
+        });
+        var maxSpeed = engine.Us.Vehicle.MaxSpeed;
+        Assert.Equal(-ScoreBlockExhibition.EdgeShieldRetreatFraction * maxSpeed, shielded.V, 6);
+        Assert.Null(shielded.ActionSpace);
+        Assert.Null(shielded.EdgeShield);
+    }
+
+    [Fact]
+    public void MatchRunnerExhibition_InjectsBoth11And26DimObservations()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var tempScript = Path.Combine(Path.GetTempPath(), $"rl-v2-probe-{Guid.NewGuid():N}.py");
+        var tempLog = Path.Combine(Path.GetTempPath(), $"rl-v2-probe-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tempScript, $$"""
+import json, sys
+for line in sys.stdin:
+    frame = json.loads(line)
+    req_id = frame.get("requestId")
+    if "rlObservation" in frame or "rlObservationV2" in frame:
+        with open({{JsonSerializer.Serialize(tempLog)}}, "w", encoding="utf-8") as f:
+            json.dump({"len11": len(frame.get("rlObservation") or []),
+                       "len26": len(frame.get("rlObservationV2") or []),
+                       "prefix_equal": frame.get("rlObservation") == (frame.get("rlObservationV2") or [])[:11]}, f)
+        out = {"v": 0.5, "w": -0.25, "actionSpace": "normalized_v2", "edgeShield": True}
+    else:
+        out = {"v": 0.0, "w": 0.0}
+    if req_id is not None:
+        out["requestId"] = req_id
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+""");
+            var scenario = LoadScenario("wushu-ring-2026-mujoco-v2.json") with
+            {
+                Seed = 10042,
+                Field = LoadScenario("wushu-ring-2026-mujoco-v2.json").Field with { MatchDuration = 6.0 },
+            };
+            var result = MatchRunner.Run(scenario, new MatchRunner.Options
+            {
+                StartAtScoreBlock = true,
+                ControllerUs = $"py -3.12 -X utf8 \"{tempScript}\"",
+                TimeoutMs = 3000,
+            });
+            Assert.NotNull(result.Exhibition);
+            Assert.True(result.Exhibition!.Handoff);
+            Assert.Equal(0, result.UsFaults);
+            Assert.Equal(0, result.ThemFaults);
+            Assert.True(File.Exists(tempLog));
+            using var doc = JsonDocument.Parse(File.ReadAllText(tempLog));
+            Assert.Equal(11, doc.RootElement.GetProperty("len11").GetInt32());
+            Assert.Equal(26, doc.RootElement.GetProperty("len26").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("prefix_equal").GetBoolean());
+        }
+        finally
+        {
+            if (File.Exists(tempScript)) File.Delete(tempScript);
+            if (File.Exists(tempLog)) File.Delete(tempLog);
+        }
+    }
+
     private static string[] RunRlEnv(string[] args, string stdinText)
     {
         var originalIn = Console.In;

@@ -93,7 +93,8 @@ def read_line(proc, timeout: float = 60.0) -> str:
 def parse_action(line: str) -> dict:
     payload = json.loads(line)
     check(isinstance(payload, dict), f"动作行必须是 JSON 对象: {line!r}")
-    check(set(payload) <= {"v", "w", "requestId"}, f"动作行出现未契约字段: {sorted(payload)}")
+    check(set(payload) <= {"v", "w", "requestId", "actionSpace", "edgeShield"},
+          f"动作行出现未契约字段: {sorted(payload)}")
     for key in ("v", "w"):
         check(key in payload and isinstance(payload[key], (int, float))
               and float(payload[key]) == float(payload[key])
@@ -453,9 +454,130 @@ def test_rl_env_cross_language() -> None:
     result = run_runner(["--stub"], runner_input)
     check(result.returncode == 0, result.stderr)
     actions = [parse_action(line) for line in result.stdout.splitlines()]
+    check("actionSpace" not in actions[0] and "edgeShield" not in actions[0], actions[0])
     check(len(actions) == 2, result.stdout)
     check(actions[0]["requestId"] == 1 and actions[1]["requestId"] == 2, actions)
     print("OK rl-env cross-language leg (real C# 11-dim obs -> runner actions)")
+
+
+def test_v2_contract_and_stub_stream() -> None:
+    contract = runner.ScoreBlockContract.load("v2")
+    np = contract.numpy
+    check(contract.observation_size == 26 and contract.obs_profile == "v2",
+          (contract.observation_size, contract.obs_profile))
+    obs26 = [0.1] * 26
+    parsed = contract.parse_observation(obs26)
+    check(parsed.shape == (26,) and parsed.dtype == np.float32, parsed.shape)
+    check(contract.action_to_vw(np.array([2.0, -2.0], np.float32)) == (1.0, -1.0),
+          "v2 映射必须保持归一化 [-1, 1]")
+
+    # 默认 v2 自动开启 edgeShield，并输出 actionSpace=normalized_v2
+    proc = spawn_runner(["--stub", "--obs-profile", "v2"])
+    try:
+        send(proc, {"requestId": 1, "tick": 0, "role": "us"})
+        check(parse_action(read_line(proc)) == {"v": 0.0, "w": 0.0, "requestId": 1}, "预检帧应无附加字段")
+
+        send(proc, {"requestId": 2, "rlObservationV2": obs26})
+        act = parse_action(read_line(proc))
+        check(act["requestId"] == 2, act)
+        check(act.get("actionSpace") == "normalized_v2", act)
+        check(act.get("edgeShield") is True, act)
+
+        # 只给了 11 维 rlObservation 而缺 rlObservationV2 -> 零动作 + 计 fault
+        send(proc, {"requestId": 3, "rlObservation": [0.1] * 11})
+        bad = parse_action(read_line(proc))
+        check(bad == {"v": 0.0, "w": 0.0, "requestId": 3}, bad)
+
+        proc.stdin.close()
+        out, err = finish(proc)
+        check(proc.returncode == 0 and out == "", err)
+        check("faults=1" in err and "missing rlObservationV2" in err, err)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+    # --no-edge-shield 必须省略 edgeShield 字段
+    no_shield = run_runner(
+        ["--stub", "--obs-profile", "v2", "--no-edge-shield"],
+        json.dumps({"requestId": 9, "rlObservationV2": obs26}) + "\n",
+    )
+    check(no_shield.returncode == 0, no_shield.stderr)
+    act_ns = parse_action(no_shield.stdout.strip())
+    check(act_ns.get("actionSpace") == "normalized_v2" and "edgeShield" not in act_ns, act_ns)
+    print("OK v2 contract & stub stream (26-dim, normalized_v2, edgeShield on/off, missing-v2 fault)")
+
+
+def test_v2_real_mode() -> None:
+    try:
+        import torch  # noqa: F401
+        from stable_baselines3 import PPO
+    except ImportError as exc:
+        SKIPS.append(f"v2 real-mode skipped: torch/stable-baselines3 unavailable ({exc})")
+        print(f"SKIP v2 real-mode ({exc})")
+        return
+
+    contract_v2 = runner.ScoreBlockContract.load("v2")
+    np = contract_v2.numpy
+    obs26 = [float((i - 12) / 26.0) for i in range(26)]
+    payload26 = json.dumps({"requestId": 1, "rlObservationV2": obs26}) + "\n"
+    payload11 = json.dumps({"requestId": 1, "rlObservation": [0.1] * 11}) + "\n"
+
+    with tempfile.TemporaryDirectory() as work:
+        workdir = Path(work)
+        m26 = workdir / "ppo_26.zip"
+        m11 = workdir / "ppo_11.zip"
+        make_tiny_ppo(m26, 26)
+        make_tiny_ppo(m11, 11)
+
+        model = PPO.load(str(m26), device="cpu")
+        exp_a, _ = model.predict(np.asarray(obs26, np.float32), deterministic=True)
+        ev, ew = contract_v2.action_to_vw(exp_a)
+
+        res = run_runner(["--checkpoint", str(m26)], payload26)
+        check(res.returncode == 0, res.stderr)
+        act = parse_action(res.stdout.strip())
+        check(act["actionSpace"] == "normalized_v2" and act["edgeShield"] is True, act)
+        check(abs(act["v"] - ev) < 1e-6 and abs(act["w"] - ew) < 1e-6, (act, (ev, ew)))
+        check("profile=v2" in res.stderr and "observation=(26,)" in res.stderr, res.stderr)
+
+        # 显式维度错配必须退出 3 且零 stdout
+        mismatch1 = run_runner(["--checkpoint", str(m26), "--obs-profile", "v1"], payload11)
+        check(mismatch1.returncode == runner.EXIT_MODEL and mismatch1.stdout == "", mismatch1.stderr)
+        mismatch2 = run_runner(["--checkpoint", str(m11), "--obs-profile", "v2"], payload26)
+        check(mismatch2.returncode == runner.EXIT_MODEL and mismatch2.stdout == "", mismatch2.stderr)
+    print("OK v2 real mode (auto-detect 26-dim, 1:1 predict, profile mismatch -> exit 3)")
+
+
+def test_v2_rl_env_cross_language() -> None:
+    rel_dll = REPO_ROOT / "tmp" / "rl-cli-release" / "Sim.Cli.dll"
+    cli = rel_dll if rel_dll.is_file() else CLI_DLL
+    if not cli.is_file():
+        SKIPS.append("v2 rl-env cross-language skipped: Sim.Cli.dll missing")
+        return
+    dotnet = resolve_dotnet()
+    if dotnet is None:
+        SKIPS.append("v2 rl-env cross-language skipped: dotnet missing")
+        return
+    v2_scenario = REPO_ROOT / "scenarios" / "wushu-ring-2026-mujoco-v2.json"
+    smoke = subprocess.run(
+        [dotnet, "exec", str(cli), "rl-env", "--scenario", str(v2_scenario),
+         "--obs-profile", "v2", "--edge-shield"],
+        input='{"op":"reset","seed":10042}\n{"op":"step","v":0.5,"w":0.0}\n{"op":"close"}\n',
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        cwd=str(REPO_ROOT),
+    )
+    check(smoke.returncode == 0, smoke.stderr)
+    obs_list = [json.loads(line)["obs"] for line in smoke.stdout.splitlines()
+                if line.strip() and json.loads(line).get("type") in ("reset", "step")]
+    check(len(obs_list) == 2 and all(len(o) == 26 for o in obs_list), len(obs_list))
+    runner_in = "".join(json.dumps({"requestId": i, "rlObservationV2": o}) + "\n"
+                        for i, o in enumerate(obs_list, start=1))
+    res = run_runner(["--stub", "--obs-profile", "v2"], runner_in)
+    check(res.returncode == 0, res.stderr)
+    acts = [parse_action(line) for line in res.stdout.splitlines()]
+    check(len(acts) == 2 and all(a.get("actionSpace") == "normalized_v2" and a.get("edgeShield") is True for a in acts), acts)
+    print("OK v2 rl-env cross-language leg (real C# 26-dim obs -> runner v2 actions)")
 
 
 TESTS = (
@@ -466,6 +588,9 @@ TESTS = (
     ("stub determinism", test_stub_determinism),
     ("real mode", test_real_mode),
     ("rl-env cross-language", test_rl_env_cross_language),
+    ("v2 contract and stub stream", test_v2_contract_and_stub_stream),
+    ("v2 real mode", test_v2_real_mode),
+    ("v2 rl-env cross-language", test_v2_rl_env_cross_language),
 )
 
 

@@ -14,18 +14,30 @@ stdin 写一行观测 JSON，进程回一行 `{v, w, requestId}`。协议、超�
 ## 接入点
 
 ```bash
-# CLI 无头（批 1 的 --start-at score_block 展演交接到位后才会真正注入 rlObservation）
-dotnet exec src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll match --seed 42 \
-  --scenario scenarios/wushu-ring-2026-mujoco.json --events \
-  --timeout-ms 5000 \
-  --controller-us "py -3.12 -X utf8 tools/rl-bridge/rl_desktop_runner.py --checkpoint <zip>"
+# CLI 无头：11 维 v1 或 26 维 v2 / 2027-v3 均可自动识别（默认 --obs-profile auto）
+# v2 策略自动开启 C# 宿主台沿安全护盾（--no-edge-shield 可关闭）与归一化动作缩放
+dotnet exec tmp/rl-cli-release/Sim.Cli.dll match --seed 20009 \
+  --scenario scenarios/wushu-ring-2026-mujoco-v2.json \
+  --vehicle-pack-us 2027-v3 --builtin-them aggressor \
+  --start-at score_block --timeout-ms 20000 --events \
+  --controller-us "py -3.12 -X utf8 tools/rl-bridge/rl_desktop_runner.py --checkpoint .sim_runs/rl-v2-2027-v3-bc-20261222/bc_pretrained.zip"
 
-# 桌面：F10 → 控制器 → us = external（them = builtin），Arm 前预检。
-#   注意子进程 CWD 是 godot/：相对脚本路径要写成 ../tools/rl-bridge/...
-godot --path godot -- --scenario-path scenarios/wushu-ring-2026-mujoco.json
+# 默认 v2 车（无碰撞包）跑 26 维 rl_model_204800_steps.zip
+dotnet exec tmp/rl-cli-release/Sim.Cli.dll match --seed 10042 \
+  --scenario scenarios/wushu-ring-2026-mujoco-v2.json \
+  --start-at score_block --timeout-ms 20000 --events \
+  --controller-us "py -3.12 -X utf8 tools/rl-bridge/rl_desktop_runner.py --checkpoint .sim_runs/rl-v2-bc-ppo-500k-20261222/checkpoints/rl_model_204800_steps.zip"
+
+# 桌面端：F10 → 控制器 → 我方选「外部 RL 展演（SCORE_BLOCK）」（external_exhibition）
+#   命令行填上面 py -3.12 -X utf8 tools/rl-bridge/rl_desktop_runner.py --checkpoint <zip>
+#   桌面端 timeoutMs 校验上限为 5000 ms（子进程会在发令前与可见上台预推进期间完成冷启动预热）；
+#   CLI match --start-at score_block 预推进仅数毫秒，故推荐 --timeout-ms 20000 覆盖本机约 14.6 s 冷启动；
+#   场景选 scenarios/wushu-ring-2026-mujoco-v2.json；
+#   跑 2027-v3 模型时在小车页将我方碰撞包设为 2027-v3。
 
 # 协议链路自测（不需要 torch / 权重）
 py -3.12 tools/rl-bridge/rl_desktop_runner.py --stub
+py -3.12 tools/rl-bridge/rl_desktop_runner.py --stub --obs-profile v2
 ```
 
 进程生命周期沿用既有契约：**每角色一进程、一场一 Dispose**（`MatchRunner.cs:50-57,100-104`、

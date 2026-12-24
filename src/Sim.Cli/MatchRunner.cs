@@ -201,7 +201,9 @@ internal static class MatchRunner
                 if (usBridge is not null && !engine.Done)
                 {
                     usAction = handoff is { } handedOff && handoffSnapshot is { } lastSnapshot
-                        ? usBridge.Decide(BuildExhibitionObservation(engine, handedOff, lastSnapshot))
+                        ? ScoreBlockExhibition.ResolveExhibitionAction(
+                            engine,
+                            usBridge.Decide(BuildExhibitionObservation(engine, handedOff, lastSnapshot)))
                         : usBridge.Decide(engine.BuildObservation(engine.Us));
                 }
                 if (themBridge is not null && !engine.Done)
@@ -261,11 +263,13 @@ internal static class MatchRunner
     {
         var observation = engine.BuildObservation(engine.Us);
         var field = engine.Scenario.Field;
+        var usOnPlatform = lastSnapshot.Robots[RoleNames.Us].OnPlatform;
         return observation with
         {
             RlObservation = ScoreBlockExhibition.BuildObservation(engine, handoff.TargetIndex,
-                field.Platform, field.MatchDuration,
-                lastSnapshot.Robots[RoleNames.Us].OnPlatform, lastSnapshot.Timer),
+                field.Platform, field.MatchDuration, usOnPlatform, lastSnapshot.Timer),
+            RlObservationV2 = ScoreBlockExhibition.BuildObservationV2(engine, handoff.TargetIndex,
+                field.Platform, field.MatchDuration, usOnPlatform, lastSnapshot.Timer),
         };
     }
 

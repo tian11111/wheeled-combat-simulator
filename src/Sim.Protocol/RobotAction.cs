@@ -3,6 +3,15 @@ using System.Text.Json.Serialization;
 
 namespace Sim.Protocol;
 
+/// <summary>Supported action-space identifiers for external RL exhibition actions.</summary>
+public static class RobotActionSpaces
+{
+    public const string NormalizedV2 = "normalized_v2";
+
+    public static bool IsKnown(string? space)
+        => string.Equals(space, NormalizedV2, StringComparison.Ordinal);
+}
+
 /// <summary>
 /// The controller action message — the wire form of the external
 /// <c>decide(obs) -&gt; {v, w}</c> contract.
@@ -48,6 +57,19 @@ public sealed record RobotAction : IProtocolMessage
     /// replays stay byte-identical.
     /// </summary>
     public string? Note { get; init; }
+
+    /// <summary>
+    /// Optional action-space marker (e.g. <see cref="RobotActionSpaces.NormalizedV2"/>).
+    /// Null on legacy physical (m/s, rad/s) actions so existing wire format stays byte-identical.
+    /// </summary>
+    public string? ActionSpace { get; init; }
+
+    /// <summary>
+    /// Optional opt-in request to apply the deterministic platform-edge safety shield
+    /// in the host (<c>ScoreBlockExhibition.ResolveExhibitionAction</c>).
+    /// Null when omitted so existing wire format stays byte-identical.
+    /// </summary>
+    public bool? EdgeShield { get; init; }
 
     /// <summary>The neutral fallback action used on timeout/protocol failure (v=0, w=0).</summary>
     public static RobotAction Zero { get; } = new();
@@ -111,6 +133,10 @@ public sealed record RobotAction : IProtocolMessage
         if (!double.IsFinite(W))
         {
             yield return "action: w must be a finite number.";
+        }
+        if (ActionSpace is not null && !RobotActionSpaces.IsKnown(ActionSpace))
+        {
+            yield return $"action: unsupported actionSpace '{ActionSpace}'.";
         }
     }
 }

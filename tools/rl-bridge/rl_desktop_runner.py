@@ -64,14 +64,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
+for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_blas_var, "1")
+
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 SCORE_BLOCK_RL_DIR = REPO_ROOT / "controllers" / "score_block_rl"
 
-#: 协议维度契约：C# ``RlEnvCommand.cs:25-26``（BaseObservationSize=9 /
-#: ObservationSize=11）与 Python 消费方 ``gym_env.py:84``
-#: （Box(-1, 1, (11,), float32)）。11 个数本身只由 C# 构造，本进程不重算。
+#: 协议维度契约：C# ``ScoreBlockExhibition``（v1=11 维，v2=26 维）与 Python 消费方
+#: ``gym_env.py``（OBSERVATION_DIMS={"v1": 11, "v2": 26}）。观测向量本身只由 C# 构造。
 OBSERVATION_SIZE = 11
+OBSERVATION_SIZE_V2 = 26
+OBS_PROFILES = {"v1": OBSERVATION_SIZE, "v2": OBSERVATION_SIZE_V2}
+ACTION_SPACE_NORMALIZED_V2 = "normalized_v2"
 ACTION_SIZE = 2
 
 #: 退出码（README.md 与 selftest.py 同源引用）。
@@ -175,8 +180,10 @@ class _ContractProbe:
     任何公式（design 决策③：Python 侧重算一律禁止）。
     """
 
-    def __init__(self, observation_space: Any):
+    def __init__(self, observation_space: Any, obs_profile: str = "v1"):
         self.observation_space = observation_space
+        self._obs_profile = obs_profile
+        self._obs_dim = int(observation_space.shape[0])
         self._closed = False
         self._outbound: dict[str, Any] = {}
 
@@ -191,18 +198,24 @@ class _ContractProbe:
 class ScoreBlockContract:
     """Python 侧契约唯一入口：解析/校验与动作映射都来自 score_block_rl。"""
 
-    def __init__(self, gym_env, artifacts):
+    def __init__(self, gym_env, artifacts, obs_profile: str = "v1"):
+        if obs_profile not in OBS_PROFILES:
+            raise ModelError(f"unsupported obs_profile {obs_profile!r}; expected one of {sorted(OBS_PROFILES)}")
         self._gym_env = gym_env
         self._artifacts = artifacts
-        self.observation_size = OBSERVATION_SIZE
+        self.obs_profile = obs_profile
+        self.observation_size = OBS_PROFILES[obs_profile]
         self.action_size = ACTION_SIZE
-        box = gym_env.gym.spaces.Box(low=-1.0, high=1.0, shape=(OBSERVATION_SIZE,),
+        box = gym_env.gym.spaces.Box(low=-1.0, high=1.0, shape=(self.observation_size,),
                                      dtype=gym_env.np.float32)
-        self._probe = _ContractProbe(box)
+        self._probe = _ContractProbe(box, obs_profile=obs_profile)
 
     @classmethod
-    def load(cls) -> "ScoreBlockContract":
-        return cls(_load_module("gym_env"), _load_module("train_artifacts"))
+    def load(cls, obs_profile: str = "v1") -> "ScoreBlockContract":
+        return cls(_load_module("gym_env"), _load_module("train_artifacts"), obs_profile=obs_profile)
+
+    def with_profile(self, obs_profile: str) -> "ScoreBlockContract":
+        return ScoreBlockContract(self._gym_env, self._artifacts, obs_profile=obs_profile)
 
     @property
     def numpy(self):
@@ -213,11 +226,11 @@ class ScoreBlockContract:
         return self._artifacts
 
     def parse_observation(self, raw: Any):
-        """``gym_env.py:123-130`` 原样复用：11 个有限值，否则 RuntimeError。"""
+        """``gym_env.ScoreBlockEnv._observation`` 原样复用：11/26 个有限值，否则 RuntimeError。"""
         return self._gym_env.ScoreBlockEnv._observation(self._probe, {"obs": raw})
 
     def action_to_vw(self, action: Any) -> tuple[float, float]:
-        """``gym_env.py:162-168`` 原样复用：形状/有限校验 + clip 映射。"""
+        """``gym_env.ScoreBlockEnv.step`` 原样复用：形状/有限校验 + v1/v2 clip 映射。"""
         frame = self._gym_env.ScoreBlockEnv.step(self._probe, action)
         return float(frame["v"]), float(frame["w"])
 
@@ -314,7 +327,11 @@ class StubPolicy:
         return "mode=stub policy=linear-deterministic (no torch, no checkpoint loaded)"
 
 
-def load_sb3_policy(checkpoint: Path, contract: ScoreBlockContract) -> Sb3Policy:
+def load_sb3_policy(
+    checkpoint: Path,
+    contract: ScoreBlockContract,
+    requested_profile: str = "auto",
+) -> tuple[Sb3Policy, str]:
     """加载 checkpoint 并执行维度硬门（零 stdout，失败即 ModelError）。"""
     try:
         import torch  # noqa: PLC0415 —— 仅真模式需要 torch
@@ -333,24 +350,46 @@ def load_sb3_policy(checkpoint: Path, contract: ScoreBlockContract) -> Sb3Policy
         raise ModelError(f"failed to load {checkpoint}: {type(exc).__name__}: {exc}") from exc
 
     shape = tuple(int(v) for v in getattr(model.observation_space, "shape", ()) or ())
-    expected = (OBSERVATION_SIZE,)
-    if shape != expected:
-        raise ModelError(
-            f"{checkpoint.name}: observation shape {shape} is incompatible; expected "
-            f"{expected}. Models trained with the previous 9-value observation must be "
-            "retrained (controllers/score_block_rl/evaluate.py:387-393, "
-            ".trellis/spec/sim/index.md:50-51).")
+    if requested_profile == "auto":
+        if shape == (OBSERVATION_SIZE,):
+            resolved_profile = "v1"
+        elif shape == (OBSERVATION_SIZE_V2,):
+            resolved_profile = "v2"
+        else:
+            raise ModelError(
+                f"{checkpoint.name}: observation shape {shape} is incompatible; expected "
+                f"{(OBSERVATION_SIZE,)} or {(OBSERVATION_SIZE_V2,)}. Models trained with the "
+                "previous 9-value observation must be retrained "
+                "(controllers/score_block_rl/evaluate.py, .trellis/spec/sim/index.md).")
+    else:
+        if requested_profile not in OBS_PROFILES:
+            raise ModelError(f"unsupported --obs-profile {requested_profile!r}")
+        expected = (OBS_PROFILES[requested_profile],)
+        if shape != expected:
+            raise ModelError(
+                f"{checkpoint.name}: observation shape {shape} is incompatible with "
+                f"--obs-profile {requested_profile}; expected {expected}. Models trained with "
+                "a different observation dimension must be retrained.")
+        resolved_profile = requested_profile
     action_shape = tuple(int(v) for v in getattr(model.action_space, "shape", ()) or ())
     if action_shape != (ACTION_SIZE,):
         raise ModelError(
             f"{checkpoint.name}: action shape {action_shape} is incompatible; expected "
             f"{(ACTION_SIZE,)} (Box(-1, 1, (2,), float32), gym_env.py:83).")
     sha = contract.artifacts.sha256_file(checkpoint)
-    return Sb3Policy(model, checkpoint, sha, contract.numpy)
+    return Sb3Policy(model, checkpoint, sha, contract.numpy), resolved_profile
 
 
-def _carrier_of(frame: dict[str, Any]) -> tuple[str | None, Any]:
+def _carrier_of(frame: dict[str, Any], obs_profile: str = "v1") -> tuple[str | None, Any]:
     """返回 (载体名, 原始数组)；无合法载体 → (None, None)。"""
+    if obs_profile == "v2":
+        if "rlObservationV2" in frame:
+            return "rlObservationV2", frame["rlObservationV2"]
+        if frame.get("type") in ("reset", "step") and "obs" in frame:
+            return "obs", frame["obs"]
+        if "rlObservation" in frame:
+            return "rlObservation_missing_v2", None
+        return None, None
     if "rlObservation" in frame:
         return "rlObservation", frame["rlObservation"]
     if frame.get("type") in ("reset", "step") and "obs" in frame:
@@ -372,10 +411,21 @@ def _echoable_request_id(frame: dict[str, Any]) -> Any:
     return None
 
 
-def _response(v: float, w: float, request_id: Any) -> dict[str, Any]:
+def _response(
+    v: float,
+    w: float,
+    request_id: Any,
+    *,
+    action_space: str | None = None,
+    edge_shield: bool | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {"v": float(v), "w": float(w)}
     if request_id is not None:
         payload["requestId"] = request_id
+    if action_space is not None:
+        payload["actionSpace"] = action_space
+    if edge_shield is True:
+        payload["edgeShield"] = True
     return payload
 
 
@@ -390,7 +440,7 @@ def _render_action(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
 
-def serve(policy, contract: ScoreBlockContract) -> dict[str, int]:
+def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) -> dict[str, int]:
     """逐帧服务，直到 stdin EOF。返回统计（json 行数恒等于输入行数）。"""
     stats = {"frames": 0, "answered": 0, "zero": 0, "faults": 0}
     pre_handoff_noted = False
@@ -412,11 +462,13 @@ def serve(policy, contract: ScoreBlockContract) -> dict[str, int]:
                 reason = f"bad json: {exc}"
             if isinstance(frame, dict):
                 request_id = _echoable_request_id(frame)
-                carrier, raw_obs = _carrier_of(frame)
+                carrier, raw_obs = _carrier_of(frame, contract.obs_profile)
                 if carrier is None:
                     # 预检残帧 / 预推进期间的帧：合法帧，只是还没有 RL 观测。
                     reason = "no rlObservation (pre-handoff frame)"
                     stats["zero"] += 1
+                elif carrier == "rlObservation_missing_v2":
+                    reason = "missing rlObservationV2 for 26-dim v2 policy (host sent 11-dim rlObservation only)"
                 else:
                     try:
                         observation = contract.parse_observation(raw_obs)
@@ -427,10 +479,14 @@ def serve(policy, contract: ScoreBlockContract) -> dict[str, int]:
             else:
                 reason = f"frame must be a JSON object, got {type(frame).__name__}"
 
+        active_action_space: str | None = None
+        active_edge_shield: bool | None = None
         if observation is not None:
             try:
                 action = policy.act(observation)
                 v, w = contract.action_to_vw(action)
+                active_action_space = ACTION_SPACE_NORMALIZED_V2 if contract.obs_profile == "v2" else None
+                active_edge_shield = True if edge_shield else None
             except Exception as exc:
                 reason = f"policy failed: {type(exc).__name__}: {exc}"
                 v, w = 0.0, 0.0
@@ -450,7 +506,11 @@ def serve(policy, contract: ScoreBlockContract) -> dict[str, int]:
                 stats["faults"] += 1
                 _err(f"{TAG} frame={index} zero-action: {reason}")
         try:
-            line = _render_action(_response(v, w, request_id))
+            line = _render_action(_response(
+                v, w, request_id,
+                action_space=active_action_space,
+                edge_shield=active_edge_shield,
+            ))
         except ValueError as exc:  # 非 JSON 合法浮点（正常路径不可达，保险）
             stats["faults"] += 1
             _err(f"{TAG} frame={index} action serialization failed: {exc}")
@@ -470,12 +530,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="rl_desktop_runner.py",
         description="SCORE_BLOCK RL policy external controller (JSONL stdio); "
-                    "consumes the C#-built 11-value rlObservation, never re-derives it.",
+                    "consumes the C#-built 11-value (v1) or 26-value (v2) rlObservation, never re-derives it.",
     )
     parser.add_argument("--checkpoint", metavar="PATH",
                         help="SB3 checkpoint .zip, or a directory containing "
                              "ppo_score_block.zip / checkpoints/rl_model_*_steps.zip. "
                              "Required in real mode.")
+    parser.add_argument("--obs-profile", default="auto", choices=("auto", "v1", "v2"),
+                        help="observation contract: auto detects (11,) vs (26,) from checkpoint; "
+                             "stub defaults to v1 when auto.")
+    shield_group = parser.add_mutually_exclusive_group()
+    shield_group.add_argument("--edge-shield", dest="edge_shield", action="store_true", default=None,
+                              help="request C# host platform-edge safety shield (default: on for v2, off for v1).")
+    shield_group.add_argument("--no-edge-shield", dest="edge_shield", action="store_false",
+                              help="disable C# host platform-edge safety shield even for v2.")
     parser.add_argument("--stub", action="store_true",
                         help="synthetic deterministic policy for protocol-link tests "
                              "(no torch/SB3, no weights)")
@@ -488,34 +556,40 @@ def main(argv: list[str] | None = None) -> int:
              f"(no model is loaded; policies are synthetic)")
 
     try:
-        contract = ScoreBlockContract.load()
+        base_contract = ScoreBlockContract.load()
     except ModelError as exc:
         _err(f"{TAG} fatal: {exc}")
         return EXIT_MODEL
 
-    _err(f"{TAG} contract=controllers/score_block_rl/gym_env.py:123-130,162-168 "
-         f"observation={contract.observation_size} action={contract.action_size} "
-         f"stdout=jsonl flush=per-frame")
-
     if args.stub:
+        resolved_profile = "v1" if args.obs_profile == "auto" else args.obs_profile
+        contract = base_contract.with_profile(resolved_profile)
         policy = StubPolicy(contract.numpy)
-        _err(f"{TAG} {policy.identity_line()}")
     else:
         try:
-            checkpoint, how = resolve_checkpoint(args.checkpoint, contract)
+            checkpoint, how = resolve_checkpoint(args.checkpoint, base_contract)
         except CheckpointError as exc:
             _err(f"{TAG} fatal: {exc}")
             return EXIT_USAGE
         _err(f"{TAG} checkpoint resolved ({how}): {checkpoint}")
         try:
-            policy = load_sb3_policy(checkpoint, contract)
+            policy, resolved_profile = load_sb3_policy(
+                checkpoint, base_contract, requested_profile=args.obs_profile)
         except ModelError as exc:
             _err(f"{TAG} fatal: {exc}")
             return EXIT_MODEL
-        _err(f"{TAG} {policy.identity_line()}")
+        contract = base_contract.with_profile(resolved_profile)
+
+    effective_edge_shield = (resolved_profile == "v2") if args.edge_shield is None else bool(args.edge_shield)
+    action_space_label = ACTION_SPACE_NORMALIZED_V2 if resolved_profile == "v2" else "legacy_physical"
+    _err(f"{TAG} contract=controllers/score_block_rl/gym_env.py "
+         f"profile={resolved_profile} observation={contract.observation_size} action={contract.action_size} "
+         f"action_space={action_space_label} edge_shield={effective_edge_shield} "
+         f"stdout=jsonl flush=per-frame")
+    _err(f"{TAG} {policy.identity_line()}")
 
     try:
-        stats = serve(policy, contract)
+        stats = serve(policy, contract, edge_shield=effective_edge_shield)
     except KeyboardInterrupt:
         _err(f"{TAG} interrupted; shutting down")
         return EXIT_OK

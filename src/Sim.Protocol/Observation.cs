@@ -91,6 +91,13 @@ public sealed record Observation : IProtocolMessage
     /// </summary>
     public double[]? RlObservation { get; init; }
 
+    /// <summary>
+    /// SCORE_BLOCK 展演路径专用的 26 维 v2 对抗 RL 观测（前 11 项与 <see cref="RlObservation"/>
+    /// 逐位一致，唯一投影来自 <c>Sim.Hosting.ScoreBlockExhibition.BuildObservationV2</c>）。
+    /// 加性字段: null 时不序列化，旧 11 维消费者与普通 match/rl-env 线格式字节不变。
+    /// </summary>
+    public double[]? RlObservationV2 { get; init; }
+
     public IEnumerable<string> Validate()
     {
         if (string.IsNullOrWhiteSpace(Version))
@@ -148,6 +155,18 @@ public sealed record Observation : IProtocolMessage
                 if (!double.IsFinite(RlObservation[i]))
                 {
                     yield return $"observation: rlObservation[{i}] must be finite.";
+                    break;
+                }
+            }
+        }
+
+        if (RlObservationV2 is not null)
+        {
+            for (var i = 0; i < RlObservationV2.Length; i++)
+            {
+                if (!double.IsFinite(RlObservationV2[i]))
+                {
+                    yield return $"observation: rlObservationV2[{i}] must be finite.";
                     break;
                 }
             }

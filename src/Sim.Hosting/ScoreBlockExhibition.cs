@@ -375,5 +375,35 @@ public static class ScoreBlockExhibition
         return field.Transform.LocalToWorldVector(lnx, lny);
     }
 
+    /// <summary>
+    /// 展演动作后处理唯一实现（与 <c>rl-env</c> 训练/评测同源）：
+    /// 按可选 <see cref="RobotAction.ActionSpace"/> 执行 v2 归一化缩放，再按可选
+    /// <see cref="RobotAction.EdgeShield"/> 应用确定性台沿安全护盾，最后清除元数据字段。
+    /// </summary>
+    public static RobotAction ResolveExhibitionAction(MatchEngine engine, RobotAction action)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(action);
+        if (!action.IsFinite)
+        {
+            return action;
+        }
+        if (action.ActionSpace is null && action.EdgeShield is null)
+        {
+            return action;
+        }
+        var v = action.V;
+        var w = action.W;
+        if (string.Equals(action.ActionSpace, RobotActionSpaces.NormalizedV2, StringComparison.Ordinal))
+        {
+            (v, w) = ScaleNormalizedAction(v, w, engine.Us.Vehicle);
+        }
+        if (action.EdgeShield == true)
+        {
+            (v, w) = ApplyEdgeSafetyShield(engine, v, w);
+        }
+        return action with { V = v, W = w, ActionSpace = null, EdgeShield = null };
+    }
+
     private static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
 }

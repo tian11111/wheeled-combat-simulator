@@ -441,7 +441,9 @@ public sealed class DesktopLiveDriver : IDisposable
         {
             return RobotAction.Zero;
         }
-        return bridge.Decide(BuildExhibitionObservation());
+        return ScoreBlockExhibition.ResolveExhibitionAction(
+            _engine!,
+            bridge.Decide(BuildExhibitionObservation()));
     }
 
     /// <summary>
@@ -456,12 +458,14 @@ public sealed class DesktopLiveDriver : IDisposable
         var observation = engine.BuildObservation(engine.Us);
         var field = engine.Scenario.Field;
         var lastSnapshot = _handoffSnapshot;
+        var usOnPlatform = UsOnPlatform(lastSnapshot);
+        var timer = lastSnapshot?.Timer ?? engine.MatchTimer;
         return observation with
         {
             RlObservation = ScoreBlockExhibition.BuildObservation(engine, _handoff.TargetIndex,
-                field.Platform, field.MatchDuration,
-                UsOnPlatform(lastSnapshot),
-                lastSnapshot?.Timer ?? engine.MatchTimer),
+                field.Platform, field.MatchDuration, usOnPlatform, timer),
+            RlObservationV2 = ScoreBlockExhibition.BuildObservationV2(engine, _handoff.TargetIndex,
+                field.Platform, field.MatchDuration, usOnPlatform, timer),
         };
     }
 
