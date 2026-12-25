@@ -17,9 +17,9 @@
 ## 配置头
 
 - git HEAD：`6e9b5fc4029d3af91163045b6d1b5dc2cac9f2e2`（工作区含 A/B 两任务未提交改动，即本报告实际运行的引擎状态）
-- dotnet：`C:\Users\Neco\AppData\Local\Programs\robot-simulator-dotnet\dotnet.exe`
-- Sim.Cli.dll：`D:\project\robot-simulator\src\Sim.Cli\bin\Release\net8.0\Sim.Cli.dll`
-- 基础场景：`D:\project\robot-simulator\scenarios\wushu-ring-2026.json`（vehicles/parameters 均为默认基线）
+- dotnet：`dotnet`（.NET 8 SDK）
+- Sim.Cli.dll：`src/Sim.Cli/bin/Release/net8.0/Sim.Cli.dll`
+- 基础场景：`scenarios/wushu-ring-2026.json`（vehicles/parameters 均为默认基线）
 - 种子：s1–s8 全集（8 个）；比赛时长 120s（正式判读口径）
 - 水平：相对基线 ×{0.75, 1.25, 0.5, 1.5}（−25%/+25%/−50%/+50%），有界参数 clamp 到校验域；**口径偏差**：PRD R2 写 “±10%/±25%/±50% 共 4 水平”，±10% 与 4 水平计数矛盾，按 design §3 唯一具体水平集（0.5×/0.75×/1.25×/1.5×）推广执行
 - 阳性对照 classifyRate 用显式水平 80%/50%（method §2 指定；wire 名实测为 `classifyRate`，`CLASSIFY_RATE` 抛 Unknown simulation parameter）

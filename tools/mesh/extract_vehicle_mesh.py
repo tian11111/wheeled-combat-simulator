@@ -24,7 +24,7 @@ EXPECTED_GLB_SHA256, 否则脚本拒绝运行(资产与物理身份 ModelSha256 
 
 用法
 ----
-  py -3.12 tools/mesh/extract_vehicle_mesh.py --glb "C:/path/装配.glb" --out src/Sim.Mujoco/assets
+  py -3.12 tools/mesh/extract_vehicle_mesh.py --glb "<path/to/装配.glb>" --out src/Sim.Mujoco/assets
   py -3.12 tools/mesh/extract_vehicle_mesh.py --check       # 只比对, 不写文件
 
 依赖: numpy(仅用于矩阵/包围盒运算; 顶点去重与凸包交给 MuJoCo 编译期, 见 README)。
@@ -41,7 +41,7 @@ from pathlib import Path
 import numpy as np
 
 EXPECTED_GLB_SHA256 = "9538408e7a7e1cc039f30c49b9a56519382133dc9028eb6693bd0cd2a58b88a0"
-DEFAULT_GLB = r"C:\Users\Neco\Downloads\装配.glb"
+DEFAULT_GLB = ""
 DEFAULT_OUT = Path(__file__).resolve().parents[2] / "src" / "Sim.Mujoco" / "assets"
 
 # 部件名 -> 输出组。名字来自 glb 节点名(SolidWorks 装配体零件名)。
@@ -168,6 +168,9 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="只比对 --out 下已有文件, 不写入")
     args = ap.parse_args()
 
+    if not args.glb:
+        print("error: please pass --glb <path/to/装配.glb>", file=sys.stderr)
+        return 2
     glb = Path(args.glb)
     if not glb.exists():
         print(f"glb not found: {glb}", file=sys.stderr)

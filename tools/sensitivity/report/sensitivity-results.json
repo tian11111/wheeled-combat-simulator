@@ -1,9 +1,9 @@
 {
  "config": {
   "git_head": "6e9b5fc4029d3af91163045b6d1b5dc2cac9f2e2",
-  "dotnet": "C:\\Users\\Neco\\AppData\\Local\\Programs\\robot-simulator-dotnet\\dotnet.exe",
-  "cli_dll": "D:\\project\\robot-simulator\\src\\Sim.Cli\\bin\\Release\\net8.0\\Sim.Cli.dll",
-  "base_scenario": "D:\\project\\robot-simulator\\scenarios\\wushu-ring-2026.json",
+  "dotnet": "dotnet",
+  "cli_dll": "src/Sim.Cli/bin/Release/net8.0/Sim.Cli.dll",
+  "base_scenario": "scenarios/wushu-ring-2026.json",
   "seeds": [
    1,
    2,

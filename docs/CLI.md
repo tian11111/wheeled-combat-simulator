@@ -256,7 +256,7 @@ kind 必填字段；**任何校验失败都不会产出报告或 patch**。
 采集规范与选择规则见 `telemetry/README.md` 的传感器章节；仓库不复制原始数据。
 
 ```bash
-dotnet run --project src/Sim.Cli -- sensor-calibration import   --data-dir "D:/project/robocup/MBri/data" --manifest selection.json   --out calibration/sensor-report.json [--config config.py] [--force]
+dotnet run --project src/Sim.Cli -- sensor-calibration import   --data-dir "<path/to/MBri/data>" --manifest selection.json   --out calibration/sensor-report.json [--config config.py] [--force]
 ```
 
 要点：
@@ -281,7 +281,7 @@ dotnet run --project src/Sim.Cli -- sensor-calibration import   --data-dir "D:/p
 # 1) 导入: 选择清单点名 + SHA-256 校验; 方言按表头列集精确匹配 (完整 hunt 方言可导入)
 dotnet run --project src/Sim.Cli -- vision import \
   --manifest src/Sim.Tests/fixtures/mbri-vision-mini/selection.manifest.json \
-  --data-dir "D:/project/robocup/MBri/data" \
+  --data-dir "<path/to/MBri/data>" \
   --evidence-out vision/evidence-mini \
   --out calibration/vision-import.json [--force]
 

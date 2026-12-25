@@ -156,7 +156,7 @@ def test_bad_inputs_fail_loud_and_empty() -> None:
 
 
 def test_real_mode_is_an_explicit_placeholder() -> None:
-    result = run_bridge("--model-dir", "D:/project/robocup/2026/MBri/rpi-yolo-pi4-int8-lto-8fps")
+    result = run_bridge("--model-dir", "<path/to/MBri>/rpi-yolo-pi4-int8-lto-8fps")
     assert result.returncode == 3, result.returncode
     assert result.stdout == "", "真权重占位模式不得产出任何帧"
     assert "README.md" in result.stderr and "接入点" in result.stderr, result.stderr

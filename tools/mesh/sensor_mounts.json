@@ -1,7 +1,7 @@
 {
   "generated_by": "tools/mesh/extend_vehicle_mounts.py",
   "source_glb": {
-    "path": "C:/Users/Neco/Downloads/装配.glb",
+    "path": "装配.glb",
     "sha256": "9538408e7a7e1cc039f30c49b9a56519382133dc9028eb6693bd0cd2a58b88a0",
     "size_bytes": 2881660
   },

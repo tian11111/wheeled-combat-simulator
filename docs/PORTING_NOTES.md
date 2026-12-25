@@ -1,6 +1,6 @@
 # PORTING_NOTES — 遗留 HTML 内核 → Sim.Core 移植决策记录
 
-来源：`D:\project\robocup\robot-simulator\wushu_ring_sim.html`（内嵌 JS CORE，约 2978 行）。
+来源：旧 HTML 原型 `wushu_ring_sim.html`（内嵌 JS CORE，约 2978 行）。
 本文件记录移植到 `src/Sim.Core` 时所有**有意的行为差异与补充决策**。凡未列出的行为均按遗留实现逐行对齐；
 固定 seed + 相同动作序列必须产生逐位一致的事件流与比分（`MatchEngineTests.Determinism_*` 守护）。
 

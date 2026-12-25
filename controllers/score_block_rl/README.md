@@ -181,7 +181,7 @@ v5 台沿风险轮也分别在筛查与训练前终止。
 
 ```powershell
 & $py -X utf8 controllers/score_block_rl/profile.py `
-    --out "D:\score-block-profile" `
+    --out "$env:TEMP\score-block-profile" `
     --rounds 5 --resets 100 --steps 1000 `
     --ipc-round-trips 1000 --ppo-updates 50
 ```

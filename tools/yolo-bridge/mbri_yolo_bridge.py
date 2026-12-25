@@ -47,7 +47,7 @@ CLASS_LABELS = {"0": ("good", "buff"), "1": ("bad", "debuff")}
 REAL_MODE_HINT = (
     "真权重模式不在仓库内实现(权重/原生扩展不进仓库)。"
     "接入点见 tools/yolo-bridge/README.md: 用户素材 "
-    "D:/project/robocup/2026/MBri/rpi-yolo-pi4-int8-lto-8fps/"
+    "<path/to/MBri>/rpi-yolo-pi4-int8-lto-8fps/"
     "(YOLO26n 320 NCNN full INT8, JSON Lines 输出) → 归一化为本契约字段。"
 )
 

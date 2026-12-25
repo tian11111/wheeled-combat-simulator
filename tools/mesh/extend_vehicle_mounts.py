@@ -33,7 +33,7 @@
 ----
   py -3.12 tools/mesh/extend_vehicle_mounts.py --list      # 只打印命中节点, 不写文件
   py -3.12 tools/mesh/extend_vehicle_mounts.py             # 写 sensor_mounts.json
-  py -3.12 tools/mesh/extend_vehicle_mounts.py --glb "C:/path/装配.glb"
+  py -3.12 tools/mesh/extend_vehicle_mounts.py --glb "<path/to/装配.glb>"
 """
 from __future__ import annotations
 
@@ -236,6 +236,9 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="只打印关键词命中节点, 不写 JSON")
     args = ap.parse_args()
 
+    if not args.glb:
+        print("error: please pass --glb <path/to/装配.glb>", file=sys.stderr)
+        return 2
     glb = Path(args.glb)
     if not glb.exists():
         print(f"glb not found: {glb}", file=sys.stderr)
@@ -311,7 +314,7 @@ def main() -> int:
 
     doc = {
         "generated_by": "tools/mesh/extend_vehicle_mounts.py",
-        "source_glb": {"path": str(glb).replace("\\", "/"), "sha256": digest,
+        "source_glb": {"path": glb.name, "sha256": digest,
                        "size_bytes": glb.stat().st_size},
         "method": {
             "position": "严格 glTF TRS 世界矩阵合成 world = parent @ trs(node), "

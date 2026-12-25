@@ -3,7 +3,7 @@ namespace Sim.Core;
 /// <summary>
 /// MBri 真车单位换算层（批1，纯函数，零 IO/零时钟/零随机）。
 ///
-/// 移植依据（真车源码只读参考 D:/project/robocup/2026/MBri，不入库）：
+/// 移植依据（真车 MBri 源码只读参考，不入库）：
 /// - 轮速锚点：config.py:145 <c>PATROL_RECOVER_STEP_CM = 21.5  # 400×0.6s 实测退离距离</c>
 ///   ⇒ 400 单位 ≈ 0.215 m / 0.6 s = 0.3583 m/s ⇒ k = 0.000896 m/s/unit（规划定稿值）。
 /// - 差速→v/w：规划公式 v=(l+r)/2·k，w=(r−l)/(2·TrackWidth)·k（design.md 移植映射表）。

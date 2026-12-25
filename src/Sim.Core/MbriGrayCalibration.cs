@@ -4,7 +4,7 @@ namespace Sim.Core;
 /// MBri 灰度标定层（批1 建立，A1 重标）：仿真 FieldGrayLocal(0-1000) → 真车 ADC 域
 /// 逐通道仿射，让真车 GrayRiskModel 的阈值原样生效。
 ///
-/// 移植依据（真车源码只读参考 D:/project/robocup/2026/MBri）：
+/// 移植依据（真车 MBri 源码只读参考）：
 /// - ADC 域目标参考值取 config.py:44-73（新车 2026-08-14 重采重算；ring_patrol.py:15-25
 ///   注入的是 cfg.* 值，不是 gray.py:22-29 的旧默认值），本层保持原值不变。
 /// - 暗外圈域（zone）：ADC = edge_ref + anchor(g)·(center_ref − edge_ref)。

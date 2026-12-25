@@ -18,9 +18,9 @@ stdout 只写动作 JSONL(回显 requestId); 诊断与元数据全部写 stderr(
 用法示例:
   python controllers/mbri_adapter.py --mode smoke
   python controllers/mbri_adapter.py --mode oracle \
-      --mbri-path "D:/project/robocup/2026/MBri" --ir-threshold 0.3
+      --mbri-path "<path/to/MBri>" --ir-threshold 0.3
   python controllers/mbri_adapter.py --mode calibrated \
-      --mbri-path "D:/project/robocup/2026/MBri" \
+      --mbri-path "<path/to/MBri>" \
       --k 0.00055 --track-width 0.18 --ir-threshold 0.3
 """
 

@@ -2,7 +2,7 @@
 /* ============================================================================
  * legacy-baseline.js — regenerate regression baselines from the OLD prototype.
  *
- * The old prototype at D:/project/robocup/robot-simulator is a read-only
+ * The old HTML prototype (wushu_ring_sim.html) is a read-only
  * behavior reference. This script loads its deterministic CORE (the first
  * <script> block of wushu_ring_sim.html, exactly like sim_selftest.js does)
  * and runs a fixed set of scenarios, writing JSON baselines that the .NET
@@ -19,9 +19,12 @@
 const fs = require('fs');
 const path = require('path');
 
-const htmlPath = path.resolve(
-  process.argv[2] || 'D:/project/robocup/robot-simulator/wushu_ring_sim.html'
-);
+const rawHtmlPath = process.argv[2] || process.env.LEGACY_PROTOTYPE_HTML;
+if (!rawHtmlPath) {
+  console.error('Usage: node tools/legacy-baseline.js <path-to-old-wushu_ring_sim.html>');
+  process.exit(2);
+}
+const htmlPath = path.resolve(rawHtmlPath);
 const html = fs.readFileSync(htmlPath, 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 if (!script.includes('CORE-BEGIN')) { console.error('CORE block not found'); process.exit(2); }

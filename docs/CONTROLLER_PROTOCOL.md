@@ -143,12 +143,12 @@ dotnet exec src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll match --seed 42 \
 # oracle: 车端决策 + 仿真近似 IR + 真值视觉(显式标记), 动作恒零(无标定系数)
 dotnet exec src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll match --seed 42 \
   --scenario scenarios/wushu-ring-2026-mujoco.json --duration 60 \
-  --controller-us "python controllers/mbri_adapter.py --mode oracle --mbri-path D:/project/robocup/2026/MBri"
+  --controller-us "python controllers/mbri_adapter.py --mode oracle --mbri-path <path/to/MBri>"
 
 # calibrated: 显式 k/b 的运动映射(k/b 来自上方标定, 未标定不得用于性能结论)
 dotnet exec src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll match --seed 42 \
   --scenario scenarios/wushu-ring-2026-mujoco.json --duration 60 \
-  --controller-us "python controllers/mbri_adapter.py --mode calibrated --mbri-path D:/project/robocup/2026/MBri --k 0.00055 --track-width 0.18"
+  --controller-us "python controllers/mbri_adapter.py --mode calibrated --mbri-path <path/to/MBri> --k 0.00055 --track-width 0.18"
 ```
 
 注意: 适配器经管道读取子进程输出时按系统 ANSI 代码页（中文 Windows 为 GB18030）

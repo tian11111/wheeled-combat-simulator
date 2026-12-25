@@ -81,7 +81,7 @@ bodyZ =  modelY    # 上
 ## 复现 / 校验
 
 ```
-py -3.12 tools/mesh/extract_vehicle_mesh.py --glb "C:/path/装配.glb" --out src/Sim.Mujoco/assets
+py -3.12 tools/mesh/extract_vehicle_mesh.py --glb "<path/to/装配.glb>" --out src/Sim.Mujoco/assets
 py -3.12 tools/mesh/extract_vehicle_mesh.py --check --out src/Sim.Mujoco/assets   # 只比对不写入
 ```
 

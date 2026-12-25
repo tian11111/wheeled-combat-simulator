@@ -75,7 +75,7 @@ dotnet run --project src/Sim.Cli -- vision live \
 
 权重与原生扩展**不进仓库**，因此仓库内只保留接口与文档。用户环境接入点（素材在手）：
 
-- 素材目录：`D:/project/robocup/2026/MBri/rpi-yolo-pi4-int8-lto-8fps/`
+- 素材目录：`<path/to/MBri>/rpi-yolo-pi4-int8-lto-8fps/`
   （`README.txt`：YOLO26n 320 NCNN full INT8、JSON Lines 输出；`model/model.ncnn.param|bin`
   非本仓库资产）；
 - 接入做法：加载 ncnn 模型 + 相机/视频帧 → 按本仓库契约字段输出 JSONL（逐帧 flush），

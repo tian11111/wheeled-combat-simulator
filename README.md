@@ -160,7 +160,6 @@ Windows 绿色便携版打包（`scripts/package-windows.ps1` 会生成带 .NET 
 - [Sim.Cli 命令参考](docs/CLI.md)
 - [实车记录复盘数据格式（real-match-v1）](docs/REAL_MATCH_REVIEW.md)
 - [移植决策记录](docs/PORTING_NOTES.md)
-- [从旧原型迁移](docs/MIGRATION.md)
 
 ## 已知局限
 
