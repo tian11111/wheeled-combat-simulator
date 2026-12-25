@@ -447,6 +447,7 @@ internal static class BatchCommand
         "--seed", "--seeds", "--scenario", "--duration", "--controller-us",
         "--controller-them", "--builtin-us", "--builtin-them",
         "--vehicle-pack-us", "--vehicle-pack-them",
+        "--rig-us", "--rig-them",
         "--obs-mode-us", "--obs-mode-them",
         "--camera-us", "--camera-them",
         "--odom-us", "--odom-them",
@@ -661,6 +662,8 @@ internal static class BatchCommand
                                          不得与同角色 --controller-* 混用
               --vehicle-pack-us/--vehicle-pack-them <id|dir>
                                          分角色挂载车型 3D 碰撞包 (vehicles/<id>/ 或目录路径)
+              --rig-us/--rig-them <id|json>
+                                         分角色加载统一传感器与相机安装清单 (rigs/<id>.json 或路径; 显式 --camera-* 可覆盖相机)
               --controller-us/--controller-them <cmd>
                                          外部策略进程命令 (JSONL stdio); 每场独立启动/回收,
                                          缺省角色使用内置 FSM

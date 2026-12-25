@@ -66,6 +66,8 @@
     <Compile Include="..\..\godot\src\DebugOverlayProjection.cs" Link="godot\DebugOverlayProjection.cs" />
     <!-- 包2 桌面一键确定性推演进回放（资格门禁 + 确定性运行 + 原子保存）：纯逻辑，无 Godot 依赖。 -->
     <Compile Include="..\..\godot\src\DesktopFastReplay.cs" Link="godot\DesktopFastReplay.cs" />
+    <!-- 3D 传感器/相机装配工作台纯逻辑 Draft 层（无 Godot 依赖）。 -->
+    <Compile Include="..\..\godot\src\SensorRigDraft.cs" Link="godot\SensorRigDraft.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -39,6 +39,8 @@ public partial class Main : Node
     private HudPanel _hud = null!;
     private MatchCamera _camera = null!;
     private LayoutEditor _editor = null!;
+    private SensorRigEditor _rigEditor = null!;
+    private bool _rigOpenedFromSettings;
     private FileDialog _fileDialog = null!;
     private FileDialog _saveReplayDialog = null!;
     private SettingsStore _settingsStore = null!;
@@ -103,6 +105,7 @@ public partial class Main : Node
     private string? _cliVehiclePackUs;
     private string? _cliVehiclePackThem;
     private string? _startupPackFallbackNotice;
+    private string? _startupRigFallbackNotice;
 
     public override void _Ready()
     {
@@ -154,6 +157,12 @@ public partial class Main : Node
         _editor.Bind(_camera, _visualizer);
         _editor.Applied += ApplyLayoutScenario;
         _editor.Closed += RestoreShellScenario;
+
+        _rigEditor = new SensorRigEditor { Name = "SensorRigEditor" };
+        AddChild(_rigEditor);
+        _rigEditor.SetUiScale(_settings.UiScale);
+        _rigEditor.Applied += ApplyRigFromWorkbench;
+        _rigEditor.Closed += RestoreFromRigWorkbench;
         _hud.ConfigureEditor(
             onApply: () => _editor.RequestApply(),
             onUndo: () => _editor.RequestUndo(),
@@ -191,13 +200,20 @@ public partial class Main : Node
         _settingsPanel.ImportBundleRequested += ImportSettingsBundle;
         // 批2 "换种子重开": 写种子覆盖 + 立即按 F5 语义重建 (回放/编辑中挂待生效)。
         _settingsPanel.RestartWithSeedRequested += RestartWithSeed;
+        _settingsPanel.OpenRigWorkbenchRequested += role => OpenRigWorkbench(role, fromSettings: true);
         _settingsPanel.PreflightCompleted += (role, ok, message)
             => _hud.ShowPreflightNotice(role, ok, message);
         _hud.ConfigureSettings(OpenSettings);
+        _hud.ConfigureRigWorkbench(() => OpenRigWorkbench(RoleNames.Us, fromSettings: false));
         if (_startupPackFallbackNotice is { } packNotice)
         {
             _hud.ShowNotice(packNotice, ok: false);
             _startupPackFallbackNotice = null;
+        }
+        if (_startupRigFallbackNotice is { } rigNotice)
+        {
+            _hud.ShowNotice(rigNotice, ok: false);
+            _startupRigFallbackNotice = null;
         }
         _hud.ConfigureDebugOverlay(ToggleDebugOverlay);
         _hud.ConfigureFastReplay(TriggerFastDeterministicReplay, RequestSaveCurrentReplay);
@@ -226,6 +242,7 @@ public partial class Main : Node
         };
         _hud.ConfigureRealReview(() =>
         {
+            if (_rigEditor.Active) { _hud.ShowNotice("请先退出 3D 装配工作台"); return; }
             if (_editor.Active) { _hud.ShowNotice("请先退出布局编辑"); return; }
             if (_liveDriver is { IsRunning: true } driver)
             {
@@ -1502,15 +1519,100 @@ public partial class Main : Node
         _hud?.SetUiScale(settings.UiScale);
         _settingsPanel?.SetUiScale(settings.UiScale);
         _realReview?.SetUiScale(settings.UiScale);
+        _rigEditor?.SetUiScale(settings.UiScale);
     }
 
     private void OpenSettings()
     {
-        if (_settingsPanel is null || _settingsPanel.IsOpen)
+        if (_settingsPanel is null || _settingsPanel.IsOpen || _rigEditor?.Active == true)
         {
             return;
         }
         _settingsPanel.Open(_settings, _pendingMatchSettings, _robotModels, ScenarioHasLayoutVersion());
+    }
+
+    private void OpenRigWorkbench(string role, bool fromSettings)
+    {
+        if (_rigEditor is null || _rigEditor.Active)
+        {
+            return;
+        }
+        if (_editor.Active)
+        {
+            _hud.ShowNotice("请先退出布局编辑", ok: false);
+            return;
+        }
+        if (_realReview.IsOpen)
+        {
+            _hud.ShowNotice("请先退出实车复盘", ok: false);
+            return;
+        }
+        _rigOpenedFromSettings = fromSettings;
+        if (fromSettings && _settingsPanel.IsOpen)
+        {
+            _settingsPanel.Visible = false;
+        }
+        _visualizer.Visible = false;
+        _camera.PointerInputEnabled = false;
+        _camera.Current = false;
+        _hud.SetRigWorkbenchMode(true);
+        _rigEditor.Enter(role, _session.Engine.Scenario, _robotModels, _settings, RepoRootPath());
+    }
+
+    private void RestoreFromRigWorkbench()
+    {
+        _visualizer.Visible = true;
+        _camera.Current = true;
+        _camera.PointerInputEnabled = !_editor.Active;
+        _hud.SetRigWorkbenchMode(false);
+        if (_rigOpenedFromSettings)
+        {
+            _rigOpenedFromSettings = false;
+            _settingsPanel.Open(_settings, _pendingMatchSettings, _robotModels, ScenarioHasLayoutVersion());
+        }
+    }
+
+    private void ApplyRigFromWorkbench(RigApplyEvent evt)
+    {
+        string rigPath;
+        if (!string.IsNullOrWhiteSpace(evt.SavedPath) && File.Exists(evt.SavedPath))
+        {
+            rigPath = Path.GetFullPath(evt.SavedPath);
+        }
+        else
+        {
+            var safeId = VehicleRig.IsSafeId(evt.Rig.Id) ? evt.Rig.Id : $"{evt.Role}-rig";
+            var userRigsDir = ProjectSettings.GlobalizePath("user://rigs");
+            rigPath = Path.Combine(userRigsDir, $"{safeId}.json");
+            try
+            {
+                VehicleRigHost.Save(evt.Rig, rigPath);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+            {
+                GD.PrintErr($"[rig-editor] 保存应用清单失败: {ex.Message}");
+                _hud.ShowNotice($"装配清单保存失败：{ex.Message}", ok: false);
+                RestoreFromRigWorkbench();
+                return;
+            }
+        }
+
+        var nextVehicle = evt.Role == RoleNames.Us
+            ? _settings.Vehicle with { UsRigPath = rigPath }
+            : _settings.Vehicle with { ThemRigPath = rigPath };
+        var nextSettings = _settings with { Vehicle = nextVehicle };
+        _visualizer.Visible = true;
+        _camera.Current = true;
+        _camera.PointerInputEnabled = !_editor.Active;
+        _hud.SetRigWorkbenchMode(false);
+        ApplyDesktopSettings(nextSettings);
+        var roleLabel = evt.Role == RoleNames.Us ? "蓝车" : "红车";
+        _hud.ShowNotice($"已将装配清单应用到{roleLabel}：{Path.GetFileName(rigPath)}", ok: true);
+        if (_rigOpenedFromSettings)
+        {
+            _rigOpenedFromSettings = false;
+            _settingsPanel.Open(_settings, _pendingMatchSettings, _robotModels, ScenarioHasLayoutVersion());
+        }
     }
 
     /// <summary>
@@ -1617,13 +1719,15 @@ public partial class Main : Node
     /// </summary>
     private Scenario ApplyDesktopSettings(Scenario template)
     {
-        var configured = _settings.ApplyPerceptionSelection(
+        var configured = _settings.ApplyRigOverrides(
+            _settings.ApplyPerceptionSelection(
             _settings.ApplyControllerSelection(
             _settings.ApplyVehicleOverrides(
             _settings.ApplyCollisionPackOverrides(
             _settings.ApplyBlocks(
             _settings.ApplySimulationParameters(
-            _settings.ApplyMatchOverrides(template)))))));
+            _settings.ApplyMatchOverrides(template))))))),
+            RepoRootPath());
         var derived = _settings.ApplyDomainRandomization(configured, out var drSummary);
         _activeDrSummary = drSummary;
         if (drSummary is not null)
@@ -1633,10 +1737,11 @@ public partial class Main : Node
         return derived;
     }
 
-    // 响亮回退(同视觉源预检先例): 场景文件读不到或碰撞包路径失效时给指路报错并回退默认配置,
+    // 响亮回退(同视觉源预检先例): 场景文件读不到或碰撞包/Rig 路径失效时给指路报错并回退默认配置,
     // 不留一个没建起场景或阻塞 F10 设置的空窗口(回放加载与 parity-check 仍保持严格拒绝)。
     private Scenario BuildScenarioWithFallback()
     {
+        SanitizeBrokenRigsForStartup();
         try
         {
             return SanitizeBrokenCollisionPacksForStartup(BuildScenario());
@@ -1657,6 +1762,43 @@ public partial class Main : Node
             }
             ScenarioPath = "";
             return SanitizeBrokenCollisionPacksForStartup(BuildScenario());
+        }
+    }
+
+    private void SanitizeBrokenRigsForStartup()
+    {
+        var vehicle = _settings.Vehicle;
+        if (vehicle is null)
+        {
+            return;
+        }
+        var repoRoot = RepoRootPath();
+        var nextUs = vehicle.UsRigPath;
+        var nextThem = vehicle.ThemRigPath;
+        List<string>? warnings = null;
+        if (!string.IsNullOrWhiteSpace(nextUs)
+            && VehicleRigHost.ValidateReference(nextUs, repoRoot) is { } usErr)
+        {
+            GD.PushError($"[vehicle-rig] 启动时忽略失效我方 Rig '{nextUs}': {usErr} —— 已回退预设/旧覆盖");
+            warnings ??= [];
+            warnings.Add($"蓝车 '{nextUs}'");
+            nextUs = null;
+        }
+        if (!string.IsNullOrWhiteSpace(nextThem)
+            && VehicleRigHost.ValidateReference(nextThem, repoRoot) is { } themErr)
+        {
+            GD.PushError($"[vehicle-rig] 启动时忽略失效对手 Rig '{nextThem}': {themErr} —— 已回退预设/旧覆盖");
+            warnings ??= [];
+            warnings.Add($"红车 '{nextThem}'");
+            nextThem = null;
+        }
+        if (warnings is not null)
+        {
+            _settings = _settings with
+            {
+                Vehicle = vehicle with { UsRigPath = nextUs, ThemRigPath = nextThem },
+            };
+            _startupRigFallbackNotice = $"失效传感器装配清单已回退（可按 F10 重新选择）：{string.Join("，", warnings)}";
         }
     }
 
@@ -2347,6 +2489,11 @@ public partial class Main : Node
             }
         }
 
+        if (_rigEditor is not null && _rigEditor.Active)
+        {
+            TickCapture();
+            return;
+        }
         if (_realReview.IsOpen)
         {
             Present(EmptyFrame(), null);
@@ -2550,6 +2697,11 @@ public partial class Main : Node
             ? DebugOverlayProjection.From(snapshot, _session.Engine.Scenario.Field.PlatformHeight)
             : null;
         _visualizer.ShowDebugOverlay(overlayFrame, snapshot);
+        if (_rigEditor is not null && _rigEditor.Active)
+        {
+            TickCapture();
+            return;
+        }
         if (_realReview.IsOpen)
         {
             _hud.SetRealReviewMode(true, _realReview.DrawerWidth);
@@ -2617,6 +2769,10 @@ public partial class Main : Node
 
     private void HandleCommands()
     {
+        if (_rigEditor is not null && _rigEditor.Active)
+        {
+            return; // 3D 装配工作台拥有全部键盘/鼠标输入。
+        }
         if (_reviewPendingDriver is not null) return;
         if (_realReview is not null && _realReview.IsOpen)
         {

@@ -313,10 +313,110 @@ public partial class ArenaVisualizer : Node3D
         return root;
     }
 
+    /// <summary>
+    /// 供 3D 装配工作台复用的碰撞凸块网格构建器 (右手车体系映射: sim +X 前 -> Godot +X,
+    /// sim +Y 左 -> Godot -Z, sim +Z 上 -> Godot +Y, 底部贴合 y=0)。
+    /// </summary>
+    public static Node3D BuildStudioPackVisual(ResolvedVehiclePack pack, Color teamColor, double axleHeight, bool translucent = false)
+    {
+        ArgumentNullException.ThrowIfNull(pack);
+        var axleH = (float)axleHeight;
+        var alpha = translucent ? 0.36f : 1.0f;
+        var root = new Node3D { Name = "StudioPackVisual" };
+        var chassisMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(teamColor.R, teamColor.G, teamColor.B, alpha),
+            Metallic = 0.18f,
+            Roughness = 0.48f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            Transparency = translucent ? BaseMaterial3D.TransparencyEnum.Alpha : BaseMaterial3D.TransparencyEnum.Disabled,
+        };
+        var shovelColor = teamColor.Lightened(0.24f);
+        var shovelMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(shovelColor.R, shovelColor.G, shovelColor.B, alpha),
+            Metallic = 0.50f,
+            Roughness = 0.32f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            Transparency = translucent ? BaseMaterial3D.TransparencyEnum.Alpha : BaseMaterial3D.TransparencyEnum.Disabled,
+        };
+        var tireMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.08f, 0.09f, 0.11f, alpha),
+            Roughness = 0.90f,
+            Transparency = translucent ? BaseMaterial3D.TransparencyEnum.Alpha : BaseMaterial3D.TransparencyEnum.Disabled,
+        };
+        var hubColor = teamColor.Darkened(0.42f);
+        var hubMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(hubColor.R, hubColor.G, hubColor.B, alpha),
+            Metallic = 0.35f,
+            Roughness = 0.42f,
+            Transparency = translucent ? BaseMaterial3D.TransparencyEnum.Alpha : BaseMaterial3D.TransparencyEnum.Disabled,
+        };
+
+        static Vector3 MapStudioPoint(float bx, float by, float bz, float h) => new(bx, bz + h, -by);
+        static Vector3 MapStudioNormal(Vector3 n) => new(n.X, n.Z, -n.Y);
+
+        foreach (var hull in pack.Hulls)
+        {
+            var isShovel = string.Equals(hull.Spec.Role, "shovel", StringComparison.OrdinalIgnoreCase);
+            var mesh = BuildHullArrayMesh(hull.Parsed, axleH, MapStudioPoint, MapStudioNormal);
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"Hull_{hull.Spec.Name}",
+                Mesh = mesh,
+                MaterialOverride = isShovel ? shovelMat : chassisMat,
+            });
+        }
+
+        foreach (var w in pack.Manifest.Wheels)
+        {
+            var pos = MapStudioPoint((float)w.X, (float)w.Y, (float)w.Z, axleH);
+            var rot = new Vector3(Mathf.Pi / 2f, 0, 0);
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"Wheel_{w.Name}",
+                Mesh = new CylinderMesh
+                {
+                    TopRadius = (float)w.Radius,
+                    BottomRadius = (float)w.Radius,
+                    Height = (float)(2 * w.HalfWidth),
+                    RadialSegments = 24,
+                },
+                Position = pos,
+                Rotation = rot,
+                MaterialOverride = tireMat,
+            });
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"Hub_{w.Name}",
+                Mesh = new CylinderMesh
+                {
+                    TopRadius = (float)(w.Radius * 0.52),
+                    BottomRadius = (float)(w.Radius * 0.52),
+                    Height = (float)(2 * w.HalfWidth + 0.002),
+                    RadialSegments = 16,
+                },
+                Position = pos,
+                Rotation = rot,
+                MaterialOverride = hubMat,
+            });
+        }
+        return root;
+    }
+
     private static Vector3 MapBodyPoint(float bx, float by, float bz, float axleH)
         => new(-by, bz + axleH, bx);
 
     private static ArrayMesh BuildHullArrayMesh(ParsedStl stl, float axleH)
+        => BuildHullArrayMesh(stl, axleH, MapBodyPoint, n => new Vector3(-n.Y, n.Z, n.X));
+
+    private static ArrayMesh BuildHullArrayMesh(
+        ParsedStl stl,
+        float axleH,
+        Func<float, float, float, float, Vector3> mapPoint,
+        Func<Vector3, Vector3> mapNormal)
     {
         double cx = 0, cy = 0, cz = 0;
         var triCount = stl.Triangles.Length;
@@ -348,10 +448,10 @@ public partial class ArenaVisualizer : Node3D
             }
             simN = simN.Normalized();
 
-            var pA = MapBodyPoint(simA.X, simA.Y, simA.Z, axleH);
-            var pB = MapBodyPoint(simB.X, simB.Y, simB.Z, axleH);
-            var pC = MapBodyPoint(simC.X, simC.Y, simC.Z, axleH);
-            var n = new Vector3(-simN.Y, simN.Z, simN.X).Normalized();
+            var pA = mapPoint(simA.X, simA.Y, simA.Z, axleH);
+            var pB = mapPoint(simB.X, simB.Y, simB.Z, axleH);
+            var pC = mapPoint(simC.X, simC.Y, simC.Z, axleH);
+            var n = mapNormal(simN).Normalized();
             if ((pB - pA).Cross(pC - pA).Dot(n) > 0f)
             {
                 (pB, pC) = (pC, pB);

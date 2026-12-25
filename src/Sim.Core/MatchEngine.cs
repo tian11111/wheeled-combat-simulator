@@ -1057,7 +1057,9 @@ public sealed class MatchEngine : IDisposable
     {
         _requestIdCounter++;
         var other = r.IsUs ? _them : _us;
-        var camera = r.IsUs ? _cameraUs?.CurrentFrame(r.Fsm.SimT) : _cameraThem?.CurrentFrame(r.Fsm.SimT);
+        var cameraRuntime = r.IsUs ? _cameraUs : _cameraThem;
+        var camera = cameraRuntime?.CurrentFrame(r.Fsm.SimT);
+        var cameraMount = cameraRuntime?.Config.ToMountView();
         var localMotion = r.IsUs ? _localMotionUs?.BuildView() : _localMotionThem?.BuildView();
         var isRealistic = string.Equals(r.Vehicle.ObservationMode, ObservationModes.Realistic, StringComparison.Ordinal);
 
@@ -1083,6 +1085,7 @@ public sealed class MatchEngine : IDisposable
                 Opponent = null,
                 Objects = null,
                 Camera = camera,
+                CameraMount = cameraMount,
                 LocalMotion = localMotion,
             };
         }
@@ -1122,6 +1125,7 @@ public sealed class MatchEngine : IDisposable
             },
             Objects = BuildObjectSet(),
             Camera = camera,
+            CameraMount = cameraMount,
             LocalMotion = localMotion,
         };
     }

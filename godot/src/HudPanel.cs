@@ -40,6 +40,7 @@ public partial class HudPanel : Control
     private Button? _restartUsButton;
     private Button? _restartThemButton;
     private Button? _editorButton;
+    private Button? _rigButton;
     private Button? _openReplayButton;
     private Button? _fastReplayButton;
     private Button? _debugOverlayButton;
@@ -102,6 +103,7 @@ public partial class HudPanel : Control
     private Button? _reviewCameraBtn;
     private Button? _reviewCloseBtn;
     private bool _realReviewActive;
+    private bool _rigWorkbenchActive;
     private float _reviewDrawerWidth = 430f;
 
     // ---------- 小视口紧凑滚动容器 ----------
@@ -185,6 +187,13 @@ public partial class HudPanel : Control
         SyncModeVisibility();
     }
 
+    /// <summary>切换 3D 传感器装配工作台时隐藏全部主比赛浮层卡片。</summary>
+    public void SetRigWorkbenchMode(bool active)
+    {
+        _rigWorkbenchActive = active;
+        SyncModeVisibility();
+    }
+
     private void UpdatePivot()
     {
         PivotOffset = Size / 2.0f;
@@ -202,6 +211,21 @@ public partial class HudPanel : Control
             || _sensorDebugCard is null || _replayBar is null || _editorBar is null || _editorContextBar is null
             || _reviewBanner is null || _compactScroll is null)
         {
+            return;
+        }
+
+        if (_rigWorkbenchActive)
+        {
+            _scoreboard.Visible = false;
+            _telemetry.Visible = false;
+            _operator.Visible = false;
+            _events.Visible = false;
+            _sensorDebugCard.Visible = false;
+            _replayBar.Visible = false;
+            _editorBar.Visible = false;
+            _editorContextBar.Visible = false;
+            _compactScroll.Visible = false;
+            _reviewBanner.Visible = false;
             return;
         }
 
@@ -263,6 +287,21 @@ public partial class HudPanel : Control
         var left = topLeft.X + margin;
         var top = topLeft.Y + margin;
         var bottom = bottomRight.Y - margin;
+
+        if (_rigWorkbenchActive)
+        {
+            _scoreboard.Visible = false;
+            _telemetry.Visible = false;
+            _operator.Visible = false;
+            _events.Visible = false;
+            _sensorDebugCard.Visible = false;
+            _replayBar.Visible = false;
+            _editorBar.Visible = false;
+            _editorContextBar.Visible = false;
+            _compactScroll.Visible = false;
+            _reviewBanner.Visible = false;
+            return;
+        }
 
         if (_realReviewActive)
         {
@@ -595,6 +634,12 @@ public partial class HudPanel : Control
         _editorButton.TooltipText = "进入场地与能量块布局编辑模式 (E，仅实况发令前)";
         modeRow.AddChild(_editorButton);
 
+        _rigButton = MakeActionButton("装配", UiButtonVariant.Secondary, UiTheme.AccentBlue, new Vector2(0, 28), padX: 6, padY: 4);
+        _rigButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _rigButton.AddThemeFontSizeOverride("font_size", 11);
+        _rigButton.TooltipText = "打开独立 3D 传感器与相机装配工作台 (vehicle-rig-v1)";
+        modeRow.AddChild(_rigButton);
+
         _debugOverlayButton = MakeActionButton("调试 F3", UiButtonVariant.Secondary, UiTheme.AccentGreen, new Vector2(0, 28), padX: 6, padY: 4);
         _debugOverlayButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _debugOverlayButton.AddThemeFontSizeOverride("font_size", 11);
@@ -773,6 +818,14 @@ public partial class HudPanel : Control
         if (_debugOverlayButton is not null)
         {
             _debugOverlayButton.Pressed += onToggle;
+        }
+    }
+
+    public void ConfigureRigWorkbench(Action onOpen)
+    {
+        if (_rigButton is not null)
+        {
+            _rigButton.Pressed += onOpen;
         }
     }
 

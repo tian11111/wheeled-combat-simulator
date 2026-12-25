@@ -1,0 +1,42 @@
+{
+  "schema": "vehicle-rig-v1",
+  "id": "legacy-14",
+  "name": "兼容 14 路",
+  "description": "Built-in baseline matching SensorProfiles.Legacy14 (2D planar probes, camera disabled).",
+  "sensors": [
+    { "id": "gF", "label": "灰度·前", "type": "gray", "forward": 0.11, "lateral": 0, "angle": 0, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "gB", "label": "灰度·后", "type": "gray", "forward": -0.11, "lateral": 0, "angle": 3.141592653589793, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "gL", "label": "灰度·左", "type": "gray", "forward": 0, "lateral": 0.11, "angle": 1.5707963267948966, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "gR", "label": "灰度·右", "type": "gray", "forward": 0, "lateral": -0.11, "angle": -1.5707963267948966, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "uL", "label": "铲下·L", "type": "ir_ground", "forward": 0.14, "lateral": 0.06, "angle": 0, "range": 0.25, "fov": 0.35, "mode": "ground", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "uR", "label": "铲下·R", "type": "ir_ground", "forward": 0.14, "lateral": -0.06, "angle": 0, "range": 0.25, "fov": 0.35, "mode": "ground", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "sFL", "label": "铲前·L", "type": "ir_edge", "forward": 0.14, "lateral": 0.06, "angle": 0, "range": 0.9, "fov": 0.3, "mode": "edge", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "sFR", "label": "铲前·R", "type": "ir_edge", "forward": 0.14, "lateral": -0.06, "angle": 0, "range": 0.9, "fov": 0.3, "mode": "edge", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "dLF", "label": "对角·左前", "type": "ir_distance", "forward": 0, "lateral": 0, "angle": -0.7853981633974483, "range": 1.6, "fov": 0.55, "mode": "target", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "dRF", "label": "对角·右前", "type": "ir_distance", "forward": 0, "lateral": 0, "angle": 0.7853981633974483, "range": 1.6, "fov": 0.55, "mode": "target", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "dLB", "label": "对角·左后", "type": "ir_distance", "forward": 0, "lateral": 0, "angle": 2.356194490192345, "range": 1.6, "fov": 0.55, "mode": "target", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "dRB", "label": "对角·右后", "type": "ir_distance", "forward": 0, "lateral": 0, "angle": -2.356194490192345, "range": 1.6, "fov": 0.55, "mode": "target", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "f", "label": "正前·远", "type": "ir_distance", "forward": 0, "lateral": 0, "angle": 0, "range": 2.2, "fov": 0.4, "mode": "edge_target", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "r", "label": "后向", "type": "ir_distance", "forward": 0, "lateral": 0, "angle": 3.141592653589793, "range": 1.3, "fov": 0.7, "mode": "fence", "min": 0, "max": 1.2, "activeHigh": true }
+  ],
+  "camera": {
+    "enabled": false,
+    "preset": "mbri_yolo8"
+  },
+  "logical": {
+    "gF": "gF",
+    "gB": "gB",
+    "gL": "gL",
+    "gR": "gR",
+    "uL": "uL",
+    "uR": "uR",
+    "sFL": "sFL",
+    "sFR": "sFR",
+    "dLF": "dLF",
+    "dRF": "dRF",
+    "dLB": "dLB",
+    "dRB": "dRB",
+    "f": "f",
+    "r": "r"
+  }
+}

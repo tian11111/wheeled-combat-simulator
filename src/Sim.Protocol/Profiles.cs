@@ -72,6 +72,13 @@ public sealed record SensorChannel
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Disabled { get; init; }
 
+    /// <summary>
+    /// 可选实车硬件透传字段 (例如 bus/pin/note)，不参与仿真计算；
+    /// 仅用于 vehicle-rig-v1 统一清单与实车程序 1:1 对齐。null 时省略序列化。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? Hardware { get; init; }
+
     public IEnumerable<string> Validate()
     {
         if (string.IsNullOrWhiteSpace(Id))

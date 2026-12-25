@@ -1,4 +1,5 @@
 using Sim.Core;
+using Sim.Hosting;
 using Sim.Protocol;
 
 namespace Sim.Cli;
@@ -9,6 +10,8 @@ namespace Sim.Cli;
 /// </summary>
 internal sealed record PerceptionCliOptions
 {
+    public string? RigUs { get; init; }
+    public string? RigThem { get; init; }
     public string? ObsModeUs { get; init; }
     public string? ObsModeThem { get; init; }
     public string? CameraUs { get; init; }
@@ -20,6 +23,7 @@ internal sealed record PerceptionCliOptions
 
     public static readonly string[] FlagNames =
     [
+        "--rig-us", "--rig-them",
         "--obs-mode-us", "--obs-mode-them",
         "--camera-us", "--camera-them",
         "--odom-us", "--odom-them",
@@ -28,6 +32,8 @@ internal sealed record PerceptionCliOptions
 
     public static PerceptionCliOptions FromLookup(Func<string, string?> get) => new()
     {
+        RigUs = get("--rig-us"),
+        RigThem = get("--rig-them"),
         ObsModeUs = get("--obs-mode-us"),
         ObsModeThem = get("--obs-mode-them"),
         CameraUs = get("--camera-us"),
@@ -42,6 +48,22 @@ internal sealed record PerceptionCliOptions
     public string? ValidateAndResolve(out DomainRandomizationConfig? resolvedDr)
     {
         resolvedDr = null;
+
+        foreach (var (flag, value) in new[] { ("--rig-us", RigUs), ("--rig-them", RigThem) })
+        {
+            if (value is null)
+            {
+                continue;
+            }
+            try
+            {
+                _ = VehicleRigHost.Load(value);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)
+            {
+                return $"invalid {flag} '{value}': {ex.Message}";
+            }
+        }
 
         foreach (var (flag, value) in new[] { ("--obs-mode-us", ObsModeUs), ("--obs-mode-them", ObsModeThem) })
         {
@@ -102,9 +124,26 @@ internal sealed record PerceptionCliOptions
         return null;
     }
 
-    /// <summary>Applies per-role observationMode / camera / localMotion overrides onto a Scenario copy.</summary>
+    /// <summary>Applies per-role rig, then observationMode / camera / localMotion overrides onto a Scenario copy.</summary>
     public Scenario ApplyPerceptionOverrides(Scenario scenario)
     {
+        if (RigUs is null && RigThem is null
+            && ObsModeUs is null && ObsModeThem is null
+            && CameraUs is null && CameraThem is null
+            && OdomUs is null && OdomThem is null)
+        {
+            return scenario;
+        }
+
+        if (RigUs is not null)
+        {
+            scenario = VehicleRigHost.ApplyRig(scenario, RoleNames.Us, VehicleRigHost.Load(RigUs));
+        }
+        if (RigThem is not null)
+        {
+            scenario = VehicleRigHost.ApplyRig(scenario, RoleNames.Them, VehicleRigHost.Load(RigThem));
+        }
+
         if (ObsModeUs is null && ObsModeThem is null
             && CameraUs is null && CameraThem is null
             && OdomUs is null && OdomThem is null)

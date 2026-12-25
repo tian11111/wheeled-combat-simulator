@@ -104,6 +104,13 @@ public static class SettingsText
     /// <summary>车型碰撞包自定义目录占位示例。</summary>
     public static string CollisionPackPlaceholder(string role)
         => $"例如：vehicles/2027-v3 或 C:/packs/{role}（含 vehicle-pack.json + hull_*.stl）";
+
+    /// <summary>文件对话框过滤器: vehicle-rig-v1 传感器装配清单。</summary>
+    public const string RigFilter = "*.json ; 传感器装配清单 (vehicle-rig-v1)";
+
+    /// <summary>传感器装配清单路径占位示例。</summary>
+    public static string RigPathPlaceholder(string role)
+        => $"例如：wheeled-combat-11 或 rigs/{role}.json（留空 = 沿用预设/旧覆盖表）";
 }
 
 /// <summary>
@@ -157,6 +164,10 @@ public static class SettingsValidationMessages
                 return "我方车型碰撞包必须是有效的内置包 ID 或目录路径。";
             case "vehicle.themCollisionPack must be a valid pack id or directory path.":
                 return "对手车型碰撞包必须是有效的内置包 ID 或目录路径。";
+            case "vehicle.usRigPath must be a valid rig id or file path.":
+                return "我方传感器装配清单（Rig）必须是有效的内置 ID 或文件路径。";
+            case "vehicle.themRigPath must be a valid rig id or file path.":
+                return "对手传感器装配清单（Rig）必须是有效的内置 ID 或文件路径。";
             case "vision must be present.":
                 return "缺少视觉设置（vision）。";
             case "vision.evidencePath is required for the visionReplay source.":

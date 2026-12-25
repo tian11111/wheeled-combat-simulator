@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sim.Protocol;
 
 namespace Sim.Core;
@@ -20,12 +21,45 @@ public sealed record ResolvedCameraConfig(
     double BaseDropRate,
     double FarDropRate,
     double MisclassRate,
-    double OcclusionVisibilityThreshold)
+    double OcclusionVisibilityThreshold,
+    double MountLateral = 0.0,
+    double MountHeight = 0.12,
+    double MountYaw = 0.0,
+    double MountPitch = 0.0,
+    bool HasPose3D = false,
+    Dictionary<string, JsonElement>? Hardware = null)
 {
     public double HalfFovRad => FovDeg * Math.PI / 360.0;
 
+    public double HalfVerticalFovRad
+    {
+        get
+        {
+            var aspect = FrameHeight > 0 && FrameWidth > 0 ? (double)FrameHeight / FrameWidth : 0.75;
+            return Math.Atan(Math.Tan(HalfFovRad) * aspect);
+        }
+    }
+
+    public double VerticalFovDeg => HalfVerticalFovRad * 360.0 / Math.PI;
+
     public int FrameIntervalTicks(double tickSeconds)
         => Math.Max(1, (int)Math.Round(1.0 / (Fps * tickSeconds), MidpointRounding.AwayFromZero));
+
+    public CameraMountView ToMountView() => new()
+    {
+        Preset = Preset,
+        MountForward = MountForward,
+        MountLateral = MountLateral,
+        MountHeight = MountHeight,
+        MountYaw = MountYaw,
+        MountPitch = MountPitch,
+        FovDeg = FovDeg,
+        VerticalFovDeg = Math.Round(VerticalFovDeg, 4),
+        MaxRange = MaxRange,
+        FrameWidth = FrameWidth,
+        FrameHeight = FrameHeight,
+        Hardware = Hardware is null ? null : new Dictionary<string, JsonElement>(Hardware, StringComparer.Ordinal),
+    };
 }
 
 /// <summary>Built-in hardware preset defaults for <see cref="SimulatedCameraSpec"/>.</summary>
@@ -95,11 +129,24 @@ public static class SimulatedCameraDefaults
                 OcclusionVisibilityThreshold: 0.25),
         };
 
+        var hasPose3D = spec.MountLateral is not null
+            || spec.MountHeight is not null
+            || spec.MountYaw is not null
+            || spec.MountPitch is not null;
+
         return baseCfg with
         {
             FovDeg = spec.FovDeg ?? baseCfg.FovDeg,
             MaxRange = spec.MaxRange ?? baseCfg.MaxRange,
             MountForward = spec.MountForward ?? baseCfg.MountForward,
+            MountLateral = spec.MountLateral ?? 0.0,
+            MountHeight = spec.MountHeight ?? 0.12,
+            MountYaw = spec.MountYaw ?? 0.0,
+            MountPitch = spec.MountPitch ?? 0.0,
+            HasPose3D = hasPose3D,
+            Hardware = spec.Hardware is null
+                ? null
+                : new Dictionary<string, JsonElement>(spec.Hardware, StringComparer.Ordinal),
             Fps = spec.Fps ?? baseCfg.Fps,
             LatencyTicks = spec.LatencyTicks ?? baseCfg.LatencyTicks,
             MaxAgeMs = spec.MaxAgeMs ?? baseCfg.MaxAgeMs,
@@ -267,53 +314,104 @@ internal sealed class SimulatedCameraRuntime
         double Bearing,
         double AngularRadius,
         double PhysicalRadius,
-        double AspectHeightToWidth);
+        double AspectHeightToWidth,
+        double? ProjectedOffsetX = null,
+        double? ProjectedOffsetY = null);
 
     private CameraFrame CaptureFrame(long seq, double simT, RobotRuntime self, RobotRuntime opponent,
         IReadOnlyList<BlockRuntime> blocks, FieldModel field)
     {
-        var cos = Math.Cos(self.Th);
-        var sin = Math.Sin(self.Th);
-        var camX = self.X + cos * _cfg.MountForward;
-        var camY = self.Y + sin * _cfg.MountForward;
         var halfFov = _cfg.HalfFovRad;
         var fovRad = halfFov * 2.0;
-
         var candidates = new List<Candidate>(blocks.Count + 1);
 
-        // Opponent always enters the 2D occluder list (even when DetectOpponent == false).
-        TryAddCandidate(
-            candidates,
-            key: "opponent",
-            trueLabel: "opponent",
-            detectable: _cfg.DetectOpponent,
-            tx: opponent.X,
-            ty: opponent.Y,
-            radius: Math.Max(0.08, opponent.Vehicle.CollisionRadius),
-            aspectHeightToWidth: 0.65,
-            camX, camY, self.Th, halfFov);
-
-        for (var i = 0; i < blocks.Count; i++)
+        if (_cfg.HasPose3D)
         {
-            var b = blocks[i];
-            if (b.Out)
+            var (camX, camY, camZ) = ComputeCameraWorldPosition(self, _cfg.MountForward, _cfg.MountLateral, _cfg.MountHeight);
+            var camYaw = self.Th + _cfg.MountYaw;
+            var camPitch = _cfg.MountPitch;
+            var halfVFov = _cfg.HalfVerticalFovRad;
+
+            TryAddCandidate3D(
+                candidates,
+                key: "opponent",
+                trueLabel: "opponent",
+                detectable: _cfg.DetectOpponent,
+                tx: opponent.X,
+                ty: opponent.Y,
+                tz: opponent.ZG + 0.06,
+                radius: Math.Max(0.08, opponent.Vehicle.CollisionRadius),
+                halfHeight: 0.06,
+                aspectHeightToWidth: 0.65,
+                camX, camY, camZ, camYaw, camPitch, halfFov, halfVFov);
+
+            for (var i = 0; i < blocks.Count; i++)
             {
-                continue;
+                var b = blocks[i];
+                if (b.Out)
+                {
+                    continue;
+                }
+                if (!_cfg.IncludeOffPlatformBlocks && !field.OnPlatform(b.X, b.Y))
+                {
+                    continue;
+                }
+                var bz = field.StageHeightAt(b.X, b.Y) + 0.05;
+                TryAddCandidate3D(
+                    candidates,
+                    key: $"block:{i}",
+                    trueLabel: b.Kind == BlockKind.Buff ? "buff" : "debuff",
+                    detectable: true,
+                    tx: b.X,
+                    ty: b.Y,
+                    tz: bz,
+                    radius: Math.Max(0.04, b.R),
+                    halfHeight: 0.05,
+                    aspectHeightToWidth: 1.0,
+                    camX, camY, camZ, camYaw, camPitch, halfFov, halfVFov);
             }
-            if (!_cfg.IncludeOffPlatformBlocks && !field.OnPlatform(b.X, b.Y))
-            {
-                continue;
-            }
+        }
+        else
+        {
+            var cos = Math.Cos(self.Th);
+            var sin = Math.Sin(self.Th);
+            var camX = self.X + cos * _cfg.MountForward;
+            var camY = self.Y + sin * _cfg.MountForward;
+
+            // Opponent always enters the 2D occluder list (even when DetectOpponent == false).
             TryAddCandidate(
                 candidates,
-                key: $"block:{i}",
-                trueLabel: b.Kind == BlockKind.Buff ? "buff" : "debuff",
-                detectable: true,
-                tx: b.X,
-                ty: b.Y,
-                radius: Math.Max(0.04, b.R),
-                aspectHeightToWidth: 1.0,
+                key: "opponent",
+                trueLabel: "opponent",
+                detectable: _cfg.DetectOpponent,
+                tx: opponent.X,
+                ty: opponent.Y,
+                radius: Math.Max(0.08, opponent.Vehicle.CollisionRadius),
+                aspectHeightToWidth: 0.65,
                 camX, camY, self.Th, halfFov);
+
+            for (var i = 0; i < blocks.Count; i++)
+            {
+                var b = blocks[i];
+                if (b.Out)
+                {
+                    continue;
+                }
+                if (!_cfg.IncludeOffPlatformBlocks && !field.OnPlatform(b.X, b.Y))
+                {
+                    continue;
+                }
+                TryAddCandidate(
+                    candidates,
+                    key: $"block:{i}",
+                    trueLabel: b.Kind == BlockKind.Buff ? "buff" : "debuff",
+                    detectable: true,
+                    tx: b.X,
+                    ty: b.Y,
+                    radius: Math.Max(0.04, b.R),
+                    aspectHeightToWidth: 1.0,
+                    camX, camY, self.Th, halfFov);
+            }
         }
 
         // Near-to-far ordering for deterministic 2D angular occlusion.
@@ -378,8 +476,8 @@ internal sealed class SimulatedCameraRuntime
             }
 
             // Normalized screen offsets (offset_x > 0 => right of frame, matching MBri convention).
-            var rawOffsetX = Js.Clamp(-Math.Sin(cand.Bearing) / Math.Sin(halfFov), -1.0, 1.0);
-            var rawOffsetY = Js.Clamp(0.55 - 0.90 * distRatio, -0.85, 0.85);
+            var rawOffsetX = cand.ProjectedOffsetX ?? Js.Clamp(-Math.Sin(cand.Bearing) / Math.Sin(halfFov), -1.0, 1.0);
+            var rawOffsetY = cand.ProjectedOffsetY ?? Js.Clamp(0.55 - 0.90 * distRatio, -0.85, 0.85);
             var noiseX = _cfg.OffsetNoiseStd > 0
                 ? DeterministicRandom.NextGaussian(Draw(seq, cand.Key, "ox1"), Draw(seq, cand.Key, "ox2")) * _cfg.OffsetNoiseStd
                 : 0.0;
@@ -484,6 +582,75 @@ internal sealed class SimulatedCameraRuntime
             return;
         }
         list.Add(new Candidate(key, trueLabel, detectable, dist, bearing, angRadius, radius, aspectHeightToWidth));
+    }
+
+    internal static (double X, double Y, double Z) ComputeCameraWorldPosition(
+        RobotRuntime r, double forward, double lateral, double height)
+    {
+        var c = Math.Cos(r.Th);
+        var s = Math.Sin(r.Th);
+        var cr = Math.Cos(r.Roll);
+        var sr = Math.Sin(r.Roll);
+        var cp = Math.Cos(r.Pitch);
+        var sp = Math.Sin(r.Pitch);
+        var ry = cr * lateral - sr * height;
+        var rz = sr * lateral + cr * height;
+        var rx = cp * forward + sp * rz;
+        rz = -sp * forward + cp * rz;
+        return (r.X + c * rx - s * ry, r.Y + s * rx + c * ry, r.ZG + rz);
+    }
+
+    private void TryAddCandidate3D(List<Candidate> list, string key, string trueLabel, bool detectable,
+        double tx, double ty, double tz, double radius, double halfHeight, double aspectHeightToWidth,
+        double camX, double camY, double camZ, double camYaw, double camPitch, double halfHFov, double halfVFov)
+    {
+        var dx = tx - camX;
+        var dy = ty - camY;
+        var dz = tz - camZ;
+        var dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < 0.05 || dist > _cfg.MaxRange + radius)
+        {
+            return;
+        }
+
+        var cY = Math.Cos(camYaw);
+        var sY = Math.Sin(camYaw);
+        var fwd = cY * dx + sY * dy;
+        var left = -sY * dx + cY * dy;
+        var up = dz;
+
+        // camPitch < 0 tilts the optical axis downward toward the stage.
+        var cP = Math.Cos(camPitch);
+        var sP = Math.Sin(camPitch);
+        var zCam = fwd * cP + up * sP;
+        var xCam = -left;
+        var yCam = fwd * sP - up * cP;
+        if (zCam <= 0.04)
+        {
+            return;
+        }
+
+        var bearing = Math.Atan2(-xCam, zCam);
+        var angRadius = Math.Asin(Math.Min(1.0, radius / Math.Max(0.05, dist)));
+        if (Math.Abs(bearing) > halfHFov + angRadius)
+        {
+            return;
+        }
+
+        var vAngle = Math.Atan2(yCam, zCam);
+        var vAngRadius = Math.Asin(Math.Min(1.0, halfHeight / Math.Max(0.05, dist)));
+        if (Math.Abs(vAngle) > halfVFov + vAngRadius)
+        {
+            return;
+        }
+
+        var tanHalfH = Math.Max(1e-4, Math.Tan(halfHFov));
+        var tanHalfV = Math.Max(1e-4, Math.Tan(halfVFov));
+        var offsetX = Js.Clamp((xCam / zCam) / tanHalfH, -1.0, 1.0);
+        var offsetY = Js.Clamp((yCam / zCam) / tanHalfV, -1.0, 1.0);
+
+        list.Add(new Candidate(key, trueLabel, detectable, dist, bearing, angRadius, radius, aspectHeightToWidth,
+            ProjectedOffsetX: offsetX, ProjectedOffsetY: offsetY));
     }
 
     private double Draw(long seq, string targetKey, string tag)

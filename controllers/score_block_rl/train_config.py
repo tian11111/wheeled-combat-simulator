@@ -25,6 +25,7 @@ TRAIN_CONFIG_FIELDS = (
     "steps", "out", "train_seed", "n_envs", "dotnet", "cli_dll", "scenario",
     "reward", "checkpoint_interval",
     "obs_profile", "edge_shield", "opponent_pool", "us_pack", "them_pack", "them_pack_pool",
+    "rig_us", "rig_them",
     "dr", "dr_buckets",
     "start_phase", "random_start_prob", "frame_stack",
     "init_model", "net_arch", "ent_coef", "max_policy_ticks",
@@ -51,7 +52,7 @@ _INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_poli
                "frame_stack", "critic_warmup_steps")
 _OPT_INT_FIELDS = ("n_steps", "batch_size", "n_epochs")
 _STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile", "dr", "start_phase", "lr_schedule")
-_OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "them_pack_pool", "init_model", "net_arch")
+_OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "them_pack_pool", "rig_us", "rig_them", "init_model", "net_arch")
 _BOOL_FIELDS = ("edge_shield", "vec_norm_reward")
 _OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "lr_min", "target_kl", "clip_range", "critic_warmup_lr", "random_start_prob", "gamma", "gae_lambda")
 
@@ -181,6 +182,10 @@ def build_argument_parser(config: dict[str, object] | None = None) -> argparse.A
                         help="optional vehicle collision pack id for them")
     parser.add_argument("--them-pack-pool", default=values.get("them_pack_pool"),
                         help="comma-separated collision pack pool for them (default/none = legacy body)")
+    parser.add_argument("--rig-us", default=values.get("rig_us"),
+                        help="optional vehicle-rig-v1 id or JSON path for us")
+    parser.add_argument("--rig-them", default=values.get("rig_them"),
+                        help="optional vehicle-rig-v1 id or JSON path for them")
     parser.add_argument("--frame-stack", type=int, default=values.get("frame_stack", 1),
                         help="number of consecutive observation frames to stack (default: 1)")
     parser.add_argument("--dr", default=values.get("dr", "off"),

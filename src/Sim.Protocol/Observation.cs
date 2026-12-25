@@ -79,6 +79,10 @@ public sealed record Observation : IProtocolMessage
     /// <summary>Deterministic simulated onboard camera frame when enabled for this vehicle; null otherwise.</summary>
     public CameraFrame? Camera { get; init; }
 
+    /// <summary>Resolved 5DoF mount pose and optics of the active onboard camera; null when camera is disabled.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CameraMountView? CameraMount { get; init; }
+
     /// <summary>Relative onboard wheel-odometry / IMU view when enabled for this vehicle; null otherwise.</summary>
     public LocalMotionView? LocalMotion { get; init; }
 

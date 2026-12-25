@@ -152,6 +152,14 @@ public sealed record VehicleSettings
 
     /// <summary>对手 3D 物理碰撞资产包 ID 或目录路径 (null/空 = 跟随场景默认, 行为逐位不变)。</summary>
     public string? ThemCollisionPack { get; init; }
+
+    /// <summary>我方 vehicle-rig-v1 传感器/相机装配清单 ID 或文件路径 (null/空 = 保持既有行为不变)。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UsRigPath { get; init; }
+
+    /// <summary>对手 vehicle-rig-v1 传感器/相机装配清单 ID 或文件路径 (null/空 = 保持既有行为不变)。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ThemRigPath { get; init; }
 }
 
 /// <summary>单通道传感器偏移 (m / rad): 车体系 dx=前向, dy=横向, dz=高度, dyaw=朝向。</summary>
@@ -420,6 +428,20 @@ public sealed record DesktopSettings
                     || Vehicle.ThemCollisionPack.IndexOfAny(['\r', '\n', '\0']) >= 0))
             {
                 yield return "settings: vehicle.themCollisionPack must be a valid pack id or directory path.";
+            }
+            if (Vehicle.UsRigPath is not null
+                && (string.IsNullOrWhiteSpace(Vehicle.UsRigPath)
+                    || Vehicle.UsRigPath.Length > 512
+                    || Vehicle.UsRigPath.IndexOfAny(['\r', '\n', '\0']) >= 0))
+            {
+                yield return "settings: vehicle.usRigPath must be a valid rig id or file path.";
+            }
+            if (Vehicle.ThemRigPath is not null
+                && (string.IsNullOrWhiteSpace(Vehicle.ThemRigPath)
+                    || Vehicle.ThemRigPath.Length > 512
+                    || Vehicle.ThemRigPath.IndexOfAny(['\r', '\n', '\0']) >= 0))
+            {
+                yield return "settings: vehicle.themRigPath must be a valid rig id or file path.";
             }
         }
 
@@ -793,6 +815,32 @@ public sealed record DesktopSettings
             vehicles[role] = profile with { CollisionPack = pack };
         }
         return scenario with { Vehicles = vehicles };
+    }
+
+    /// <summary>
+    /// 分角色加载并应用 vehicle-rig-v1 清单 (usRigPath / themRigPath): 未配置的角色保持
+    /// 既有 SensorOffsets / SensorDisabled / CameraPreset 行为 100% 不变。
+    /// </summary>
+    public Scenario ApplyRigOverrides(Scenario scenario, string? repoRoot = null)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        var usRigPath = string.IsNullOrWhiteSpace(Vehicle?.UsRigPath) ? null : Vehicle!.UsRigPath!.Trim();
+        var themRigPath = string.IsNullOrWhiteSpace(Vehicle?.ThemRigPath) ? null : Vehicle!.ThemRigPath!.Trim();
+        if (usRigPath is null && themRigPath is null)
+        {
+            return scenario;
+        }
+        var result = scenario;
+        foreach (var (role, rigPath) in new[] { (RoleNames.Us, usRigPath), (RoleNames.Them, themRigPath) })
+        {
+            if (rigPath is null)
+            {
+                continue;
+            }
+            var rig = Sim.Hosting.VehicleRigHost.Load(rigPath, repoRoot);
+            result = Sim.Hosting.VehicleRigHost.ApplyRig(result, role, rig);
+        }
+        return result;
     }
 
     /// <summary>

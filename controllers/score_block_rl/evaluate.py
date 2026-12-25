@@ -514,6 +514,10 @@ def main() -> None:
     parser.add_argument("--us-pack", default=None)
     parser.add_argument("--them-pack", default=None)
     parser.add_argument("--them-pack-pool", default=None)
+    parser.add_argument("--rig-us", default=None,
+                        help="optional vehicle-rig-v1 id or JSON path for us")
+    parser.add_argument("--rig-them", default=None,
+                        help="optional vehicle-rig-v1 id or JSON path for them")
     parser.add_argument("--dr", default="off", choices=list(DR_MODES))
     parser.add_argument("--dr-buckets", type=int, default=0)
     parser.add_argument("--start-phase", default="score_block", choices=list(START_PHASES))
@@ -640,6 +644,7 @@ def main() -> None:
                        obs_profile=args.obs_profile, edge_shield=args.edge_shield,
                        opponent_pool=args.opponent_pool, us_pack=args.us_pack,
                        them_pack=args.them_pack, them_pack_pool=args.them_pack_pool,
+                       rig_us=args.rig_us, rig_them=args.rig_them,
                        dr=args.dr, dr_buckets=args.dr_buckets,
                        start_phase=args.start_phase,
                        frame_stack=effective_frame_stack) as env:
@@ -704,6 +709,8 @@ def main() -> None:
         "us_pack": args.us_pack,
         "them_pack": args.them_pack,
         "them_pack_pool": args.them_pack_pool,
+        "rig_us": args.rig_us,
+        "rig_them": args.rig_them,
         "dr": args.dr,
         "dr_buckets": args.dr_buckets,
         "start_phase": args.start_phase,

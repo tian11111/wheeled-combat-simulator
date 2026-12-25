@@ -78,6 +78,7 @@ public partial class SettingsPanel : Control
     private const string CustomPackOptionId = "__custom__";
     private readonly Dictionary<string, OptionButton> _packSelectors = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LineEdit> _packCustomInputs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LineEdit> _rigPathInputs = new(StringComparer.Ordinal);
     private OptionButton? _usMode;
     private LineEdit? _usCommand;
     private SpinBox? _usTimeout;
@@ -158,6 +159,9 @@ public partial class SettingsPanel : Control
 
     /// <summary>Raised on the main thread when a role's preflight probe settles.</summary>
     public event Action<string, bool, string>? PreflightCompleted;
+
+    /// <summary>请求打开 3D 传感器/相机装配工作台 (参数为初始角色 "us" 或 "them")。</summary>
+    public event Action<string>? OpenRigWorkbenchRequested;
 
     public bool IsOpen => Visible;
 
@@ -1312,6 +1316,15 @@ public partial class SettingsPanel : Control
         LoadCollisionPackControl(RoleNames.Us, settings.Vehicle?.UsCollisionPack);
         LoadCollisionPackControl(RoleNames.Them, settings.Vehicle?.ThemCollisionPack);
 
+        if (_rigPathInputs.TryGetValue(RoleNames.Us, out var usRigInput))
+        {
+            usRigInput.Text = settings.Vehicle?.UsRigPath ?? "";
+        }
+        if (_rigPathInputs.TryGetValue(RoleNames.Them, out var themRigInput))
+        {
+            themRigInput.Text = settings.Vehicle?.ThemRigPath ?? "";
+        }
+
         foreach (var role in new[] { RoleNames.Us, RoleNames.Them })
         {
             _robotModels.TryGetValue(role, out var config);
@@ -1460,6 +1473,8 @@ public partial class SettingsPanel : Control
         var packErrors = new List<string>();
         var usPack = ReadCollisionPackDraft(RoleNames.Us, packErrors);
         var themPack = ReadCollisionPackDraft(RoleNames.Them, packErrors);
+        var usRig = ReadRigPathDraft(RoleNames.Us, packErrors);
+        var themRig = ReadRigPathDraft(RoleNames.Them, packErrors);
 
         var draft = _settings with
         {
@@ -1494,6 +1509,8 @@ public partial class SettingsPanel : Control
                 SensorOffsets = CollectSensorOffsets(),
                 UsCollisionPack = usPack,
                 ThemCollisionPack = themPack,
+                UsRigPath = usRig,
+                ThemRigPath = themRig,
             },
             Vision = new VisionSettings
             {
@@ -1633,6 +1650,12 @@ public partial class SettingsPanel : Control
         packCard.AddChild(BuildCollisionPackRoleSection(RoleNames.Us, "我方 · BLUE", Blue));
         packCard.AddChild(BuildCollisionPackRoleSection(RoleNames.Them, "对手 · RED", Red));
         RefreshCollisionPackOptions();
+
+        var rigCard = MakeSectionCard(page, "传感器 / 相机装配清单（vehicle-rig-v1，分角色）", Green,
+            "为蓝红双车独立指定 Rig JSON 或内置 ID（如 wheeled-combat-11 / legacy-14）；留空则完全沿用下方预设与旧偏移表。"
+            + "点击按钮可直接进入独立 3D 展台拖拽传感器、5DoF 主相机与导出 Python 常量。");
+        rigCard.AddChild(BuildRigRoleSection(RoleNames.Us, "我方 · BLUE", Blue));
+        rigCard.AddChild(BuildRigRoleSection(RoleNames.Them, "对手 · RED", Red));
 
         var sensorCard = MakeSectionCard(page, "传感器覆盖", Blue,
             "以预设为基底克隆自定义 profile 写入双方车辆：整路禁用或按车体系偏移挂点；切换预设保留同名通道未应用编辑。");
@@ -1791,6 +1814,53 @@ public partial class SettingsPanel : Control
         if (VehiclePackHost.ValidatePackReference(value, _repoRoot) is { } validationError)
         {
             errors.Add($"{roleLabel}车型碰撞包无效：{validationError}");
+        }
+        return value;
+    }
+
+    private Control BuildRigRoleSection(string role, string title, Color accent)
+    {
+        var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        panel.AddThemeStyleboxOverride("panel",
+            UiTheme.MakeSideAccentCardStyle(accent, UiTheme.SurfaceInset, UiTheme.RadiusControl, 10, 8));
+        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 6);
+        panel.AddChild(box);
+
+        var header = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        header.AddThemeConstantOverride("separation", 8);
+        box.AddChild(header);
+        UiTheme.CreateLabel(header, title, 12, accent, UiTheme.SansSemiBold, clipText: false);
+        var roleLabel = role == RoleNames.Us ? "蓝车" : "红车";
+        var openBtn = MakeVariantButton($"打开 3D 装配工作台（{roleLabel}）", UiButtonVariant.Secondary, accent, new Vector2(0, 30));
+        openBtn.TooltipText = $"隐藏设置窗并打开针对{roleLabel}的 3D 传感器/相机装配工作台";
+        var capturedRole = role;
+        openBtn.Pressed += () => OpenRigWorkbenchRequested?.Invoke(capturedRole);
+        header.AddChild(openBtn);
+
+        var pathRow = MakePathRow(SettingsText.RigPathPlaceholder(role),
+            "选择传感器装配清单（vehicle-rig-v1 *.json）", SettingsText.RigFilter, directory: false, out var input);
+        input.TooltipText = "可填写内置 ID（wheeled-combat-11 / legacy-14）或 Rig JSON 文件路径；留空 = 保持既有预设与偏移表行为。";
+        box.AddChild(pathRow);
+        _rigPathInputs[role] = input;
+        return panel;
+    }
+
+    private string? ReadRigPathDraft(string role, List<string> errors)
+    {
+        if (!_rigPathInputs.TryGetValue(role, out var input))
+        {
+            return null;
+        }
+        var value = input.Text.Trim();
+        if (value.Length == 0)
+        {
+            return null;
+        }
+        var roleLabel = role == RoleNames.Us ? "我方" : "对手";
+        if (VehicleRigHost.ValidateReference(value, _repoRoot) is { } validationError)
+        {
+            errors.Add($"{roleLabel}传感器装配清单无效：{validationError}");
         }
         return value;
     }

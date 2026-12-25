@@ -271,6 +271,10 @@ public sealed class SettingsInteractionTests
             "我方车型碰撞包必须是有效的内置包 ID 或目录路径。" },
         { "settings: vehicle.themCollisionPack must be a valid pack id or directory path.",
             "对手车型碰撞包必须是有效的内置包 ID 或目录路径。" },
+        { "settings: vehicle.usRigPath must be a valid rig id or file path.",
+            "我方传感器装配清单（Rig）必须是有效的内置 ID 或文件路径。" },
+        { "settings: vehicle.themRigPath must be a valid rig id or file path.",
+            "对手传感器装配清单（Rig）必须是有效的内置 ID 或文件路径。" },
         { "settings: vision must be present.", "缺少视觉设置（vision）。" },
         { "settings: unsupported vision.source 'bogus'.", "视觉来源不受支持：'bogus'（可用：classifyRate / visionReplay / liveBridge / liveProcess）。" },
         { "settings: vision.evidencePath is required for the visionReplay source.", "视觉来源为 visionReplay 时必须填写证据包目录。" },
@@ -398,7 +402,7 @@ public sealed class SettingsInteractionTests
     }
 
     /// <summary>Validate 区域里 "settings: " 字面量的对照数量 (模板增删必须先改映射并更新此数)。</summary>
-    private const int ValidateTemplateCount = 38;
+    private const int ValidateTemplateCount = 40;
 
     private static List<string> ScanValidateMessageLiterals()
     {

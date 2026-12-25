@@ -63,6 +63,27 @@ public static class ControllerPreflight
             }
             : null;
 
+        CameraMountView? sampleCameraMount = sampleCamera is null
+            ? null
+            : new CameraMountView
+            {
+                Preset = profile!.CameraPreset!,
+                MountForward = VehicleProfile.Default.FrontExtent * 0.5,
+                MountLateral = 0.0,
+                MountHeight = 0.12,
+                MountYaw = 0.0,
+                MountPitch = 0.0,
+                FovDeg = sampleCamera.FovDeg,
+                VerticalFovDeg = Math.Round(
+                    Math.Atan(Math.Tan(sampleCamera.FovDeg * Math.PI / 360.0)
+                        * sampleCamera.FrameHeight / Math.Max(1, sampleCamera.FrameWidth))
+                    * 360.0 / Math.PI,
+                    4),
+                MaxRange = sampleCamera.MaxRange,
+                FrameWidth = sampleCamera.FrameWidth,
+                FrameHeight = sampleCamera.FrameHeight,
+            };
+
         LocalMotionView? sampleMotion = hasLocalMotion
             ? new LocalMotionView
             {
@@ -116,6 +137,7 @@ public static class ControllerPreflight
                 Opponent = null,
                 Objects = null,
                 Camera = sampleCamera,
+                CameraMount = sampleCameraMount,
                 LocalMotion = sampleMotion,
             };
         }
@@ -150,6 +172,7 @@ public static class ControllerPreflight
             RawSensors = rawSensors,
             Objects = new ObjectSet(),
             Camera = sampleCamera,
+            CameraMount = sampleCameraMount,
             LocalMotion = sampleMotion,
         };
     }

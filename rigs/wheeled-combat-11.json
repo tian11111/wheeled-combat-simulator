@@ -1,0 +1,53 @@
+{
+  "schema": "vehicle-rig-v1",
+  "id": "wheeled-combat-11",
+  "name": "本车 11 路 + MBri YOLO8",
+  "description": "Built-in baseline matching SensorProfiles.WheeledCombat11 and the mbri_yolo8 camera preset.",
+  "sensors": [
+    { "id": "gray_front", "label": "底盘灰度·前", "type": "gray", "forward": 0.06, "lateral": 0, "height": 0.0025, "angle": 0, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "gray_rear", "label": "底盘灰度·后", "type": "gray", "forward": -0.06, "lateral": 0, "height": 0.0025, "angle": 3.141592653589793, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "gray_left", "label": "底盘灰度·左", "type": "gray", "forward": 0, "lateral": 0.06, "height": 0.0025, "angle": 1.5707963267948966, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "gray_right", "label": "底盘灰度·右", "type": "gray", "forward": 0, "lateral": -0.06, "height": 0.0025, "angle": -1.5707963267948966, "range": 0, "fov": 0, "mode": "ground", "min": 0, "max": 1000, "activeHigh": true },
+    { "id": "diag_left_front", "label": "数字红外·左前", "type": "digital", "forward": 0.099598, "lateral": 0.055462, "height": 0.05825, "angle": -0.7853981633974483, "range": 1.8, "fov": 0.55, "mode": "target", "min": 0, "max": 1, "activeHigh": true },
+    { "id": "diag_left_rear", "label": "数字红外·左后", "type": "digital", "forward": 0.029459, "lateral": 0.100622, "height": 0.05825, "angle": 2.356194490192345, "range": 1.8, "fov": 0.55, "mode": "target", "min": 0, "max": 1, "activeHigh": true },
+    { "id": "diag_right_front", "label": "数字红外·右前", "type": "digital", "forward": 0.085178, "lateral": -0.078079, "height": 0.05825, "angle": 0.7853981633974483, "range": 1.8, "fov": 0.55, "mode": "target", "min": 0, "max": 1, "activeHigh": true },
+    { "id": "diag_right_rear", "label": "数字红外·右后", "type": "digital", "forward": 0.008171, "lateral": -0.118071, "height": 0.05825, "angle": -2.356194490192345, "range": 1.8, "fov": 0.55, "mode": "target", "min": 0, "max": 1, "activeHigh": true },
+    { "id": "shovel_under_left", "label": "铲下红外·左", "type": "ir_ground", "forward": -0.002, "lateral": 0.108845, "height": 0.04125, "angle": 0, "range": 0.25, "fov": 0.35, "mode": "ground", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "shovel_under_right", "label": "铲下红外·右", "type": "ir_ground", "forward": -0.002, "lateral": -0.105155, "height": 0.04125, "angle": 0, "range": 0.25, "fov": 0.35, "mode": "ground", "min": 0, "max": 1.2, "activeHigh": true },
+    { "id": "shovel_front", "label": "铲前红外", "type": "ir_edge", "forward": -0.165405, "lateral": 0.001845, "height": 0.093694, "angle": 0, "range": 0.9, "fov": 0.3, "mode": "edge", "min": 0, "max": 1.2, "activeHigh": true }
+  ],
+  "camera": {
+    "enabled": true,
+    "preset": "mbri_yolo8",
+    "mountForward": 0.09,
+    "mountLateral": 0,
+    "mountHeight": 0.12,
+    "mountYaw": 0,
+    "mountPitch": -0.15,
+    "fovDeg": 90,
+    "maxRange": 2.6,
+    "fps": 8,
+    "latencyTicks": 2,
+    "maxAgeMs": 500,
+    "frameWidth": 320,
+    "frameHeight": 240,
+    "detectOpponent": false,
+    "includeOffPlatformBlocks": false
+  },
+  "logical": {
+    "gF": "gray_front",
+    "gB": "gray_rear",
+    "gL": "gray_left",
+    "gR": "gray_right",
+    "uL": "shovel_under_left",
+    "uR": "shovel_under_right",
+    "sFL": "shovel_front",
+    "sFR": "shovel_front",
+    "dLF": "diag_left_front",
+    "dRF": "diag_right_front",
+    "dLB": "diag_left_rear",
+    "dRB": "diag_right_rear",
+    "f": { "channels": ["diag_left_front", "diag_right_front"], "reducer": "max", "virtual": true },
+    "r": null
+  }
+}

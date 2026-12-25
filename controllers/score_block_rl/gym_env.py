@@ -124,7 +124,8 @@ class ScoreBlockEnv(gym.Env):
                  them_pack_pool: Optional[str] = None,
                  dr: str = "off", dr_buckets: int = 0,
                  start_phase: str = "score_block", random_start_prob: float = 0.0,
-                 frame_stack: int = 1):
+                 frame_stack: int = 1,
+                 rig_us: Optional[str] = None, rig_them: Optional[str] = None):
         super().__init__()
         if seed_pool is not None and not seed_pool:
             raise ValueError("seed_pool must contain at least one seed")
@@ -156,6 +157,8 @@ class ScoreBlockEnv(gym.Env):
         self._us_pack = us_pack
         self._them_pack = them_pack
         self._them_pack_pool = them_pack_pool
+        self._rig_us = rig_us
+        self._rig_them = rig_them
         self._dr = str(dr)
         if self._dr not in DR_MODES:
             raise ValueError(f"unknown dr mode: {self._dr!r}")
@@ -195,6 +198,10 @@ class ScoreBlockEnv(gym.Env):
             cmd += ["--them-pack", str(self._them_pack)]
         if self._them_pack_pool:
             cmd += ["--them-pack-pool", str(self._them_pack_pool)]
+        if self._rig_us:
+            cmd += ["--rig-us", str(self._rig_us)]
+        if self._rig_them:
+            cmd += ["--rig-them", str(self._rig_them)]
         if self._dr != "off":
             cmd += ["--dr", self._dr]
         if self._dr_buckets > 0:

@@ -137,6 +137,8 @@ public static class RlEnvCommand
         var themPackPool = new List<string>();
         var drMode = DrModeOff;
         var drBuckets = 0;
+        string? rigUs = null;
+        string? rigThem = null;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--scenario" && i + 1 < args.Length) scenarioPath = args[i + 1];
@@ -248,6 +250,24 @@ public static class RlEnvCommand
                 }
                 drMode = args[++i];
             }
+            else if (args[i] == "--rig-us")
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    EmitError("missing or empty --rig-us");
+                    return 2;
+                }
+                rigUs = args[++i];
+            }
+            else if (args[i] == "--rig-them")
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    EmitError("missing or empty --rig-them");
+                    return 2;
+                }
+                rigThem = args[++i];
+            }
             else if (args[i] == "--dr-buckets")
             {
                 if (i + 1 >= args.Length
@@ -292,6 +312,32 @@ public static class RlEnvCommand
             EmitError($"unknown --dr '{drMode}' (expected 'off'/'mild'/'heavy'/'mixed')");
             return 2;
         }
+        VehicleRig? resolvedRigUs = null;
+        VehicleRig? resolvedRigThem = null;
+        if (rigUs is not null)
+        {
+            try
+            {
+                resolvedRigUs = VehicleRigHost.Load(rigUs);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or JsonException)
+            {
+                EmitError($"invalid --rig-us '{rigUs}': {ex.Message}");
+                return 2;
+            }
+        }
+        if (rigThem is not null)
+        {
+            try
+            {
+                resolvedRigThem = VehicleRigHost.Load(rigThem);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or JsonException)
+            {
+                EmitError($"invalid --rig-them '{rigThem}': {ex.Message}");
+                return 2;
+            }
+        }
 
         var factory = new MujocoTrainingPhysicsBackendFactory();
         MatchEngine? engine = null;
@@ -309,6 +355,8 @@ public static class RlEnvCommand
             ThemPackPool = themPackPool,
             DrMode = drMode,
             DrBuckets = drBuckets,
+            ResolvedRigUs = resolvedRigUs,
+            ResolvedRigThem = resolvedRigThem,
         };
         try
         {
@@ -496,6 +544,8 @@ public static class RlEnvCommand
         public string DrMode = DrModeOff;
         public int DrBuckets;
         public string EffectiveDrPreset = DrModeOff;
+        public VehicleRig? ResolvedRigUs;
+        public VehicleRig? ResolvedRigThem;
 
         /// <summary>v4_e2e / e2e-v2 反馈与事件计数状态。</summary>
         public double PrevCmdV;
@@ -667,6 +717,15 @@ public static class RlEnvCommand
                 vehicles[RoleNames.Them] = them with { CollisionPack = state.ThemPack };
             }
             scenario = scenario with { Vehicles = vehicles };
+        }
+
+        if (state.ResolvedRigUs is not null)
+        {
+            scenario = VehicleRigHost.ApplyRig(scenario, RoleNames.Us, state.ResolvedRigUs);
+        }
+        if (state.ResolvedRigThem is not null)
+        {
+            scenario = VehicleRigHost.ApplyRig(scenario, RoleNames.Them, state.ResolvedRigThem);
         }
 
         if (state.DrMode == DrModeOff)

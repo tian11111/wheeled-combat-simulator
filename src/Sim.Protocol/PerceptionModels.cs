@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Sim.Protocol;
@@ -61,6 +62,18 @@ public sealed record SimulatedCameraSpec
     /// <summary>Forward mount offset from robot center in metres, [-0.3, 0.5].</summary>
     public double? MountForward { get; init; }
 
+    /// <summary>Lateral mount offset from robot center in metres, [-0.3, 0.3] (body frame, left positive).</summary>
+    public double? MountLateral { get; init; }
+
+    /// <summary>Mount height above the ground/platform support surface in metres, [0.01, 0.5].</summary>
+    public double? MountHeight { get; init; }
+
+    /// <summary>Camera yaw relative to robot heading in radians, [-pi, pi] (left positive).</summary>
+    public double? MountYaw { get; init; }
+
+    /// <summary>Camera pitch in radians, [-pi/2, pi/2] (negative looks down at the stage, positive looks up).</summary>
+    public double? MountPitch { get; init; }
+
     /// <summary>Capture frame rate in Hz, (0, 100].</summary>
     public double? Fps { get; init; }
 
@@ -98,6 +111,10 @@ public sealed record SimulatedCameraSpec
     /// <summary>Minimum unoccluded angular fraction required to detect a target, (0, 1].</summary>
     public double? OcclusionVisibilityThreshold { get; init; }
 
+    /// <summary>Optional real-robot hardware metadata (e.g. device path); ignored by simulation math.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? Hardware { get; init; }
+
     public IEnumerable<string> Validate()
     {
         if (!CameraPresets.IsKnown(Preset))
@@ -115,6 +132,22 @@ public sealed record SimulatedCameraSpec
         if (MountForward is { } mount && (!double.IsFinite(mount) || mount < -0.3 || mount > 0.5))
         {
             yield return "camera: mountForward must be in [-0.3, 0.5].";
+        }
+        if (MountLateral is { } mountLat && (!double.IsFinite(mountLat) || mountLat < -0.3 || mountLat > 0.3))
+        {
+            yield return "camera: mountLateral must be in [-0.3, 0.3].";
+        }
+        if (MountHeight is { } mountH && (!double.IsFinite(mountH) || mountH < 0.01 || mountH > 0.5))
+        {
+            yield return "camera: mountHeight must be in [0.01, 0.5].";
+        }
+        if (MountYaw is { } mountYaw && (!double.IsFinite(mountYaw) || mountYaw < -Math.PI || mountYaw > Math.PI))
+        {
+            yield return "camera: mountYaw must be in [-pi, pi].";
+        }
+        if (MountPitch is { } mountPitch && (!double.IsFinite(mountPitch) || mountPitch < -Math.PI * 0.5 || mountPitch > Math.PI * 0.5))
+        {
+            yield return "camera: mountPitch must be in [-pi/2, pi/2].";
         }
         if (Fps is { } fps && (!double.IsFinite(fps) || fps <= 0 || fps > 100))
         {
@@ -161,6 +194,38 @@ public sealed record SimulatedCameraSpec
             yield return "camera: occlusionVisibilityThreshold must be in (0, 1].";
         }
     }
+}
+
+/// <summary>
+/// Resolved onboard camera mount exposed additively on <see cref="Observation.CameraMount"/>
+/// so external controllers see the exact 5DoF mounting pose configured in the rig/UI.
+/// </summary>
+public sealed record CameraMountView
+{
+    public string Preset { get; init; } = CameraPresets.MbriYolo8;
+
+    public double MountForward { get; init; }
+
+    public double MountLateral { get; init; }
+
+    public double MountHeight { get; init; }
+
+    public double MountYaw { get; init; }
+
+    public double MountPitch { get; init; }
+
+    public double FovDeg { get; init; }
+
+    public double VerticalFovDeg { get; init; }
+
+    public double MaxRange { get; init; }
+
+    public int FrameWidth { get; init; }
+
+    public int FrameHeight { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? Hardware { get; init; }
 }
 
 /// <summary>

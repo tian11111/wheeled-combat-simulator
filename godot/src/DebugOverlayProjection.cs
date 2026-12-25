@@ -311,37 +311,65 @@ public static class DebugOverlayProjection
 
     private static DebugCameraOverlay ProjectCamera(RobotState robot, double supportY, CameraFrame frame)
     {
-        var mountForward = (robot.Vehicle?.FrontExtent ?? 0.22) * 0.5;
-        var (cx, cy) = ProjectBodyPoint(robot, mountForward, 0.0);
-        var camY = supportY + CameraLift;
+        var spec = robot.Vehicle?.Camera;
+        var hasPose3D = spec is not null
+            && (spec.MountLateral is not null
+                || spec.MountHeight is not null
+                || spec.MountYaw is not null
+                || spec.MountPitch is not null);
+        var mountForward = spec?.MountForward ?? ((robot.Vehicle?.FrontExtent ?? 0.22) * 0.5);
+        var mountLateral = spec?.MountLateral ?? 0.0;
+        var mountHeight = hasPose3D ? (spec!.MountHeight ?? 0.12) : CameraLift;
+        var mountYaw = spec?.MountYaw ?? 0.0;
+        var mountPitch = spec?.MountPitch ?? 0.0;
+
+        var (cx, cy) = ProjectBodyPoint(robot, mountForward, mountLateral);
+        var camY = supportY + mountHeight;
         var origin = new Vec3(cx, camY, cy);
 
+        var camTh = robot.Th + mountYaw;
         var halfFov = Math.Clamp(frame.FovDeg, 10.0, 170.0) * Math.PI / 360.0;
         var maxRange = Math.Clamp(frame.MaxRange, 0.2, 4.0);
-        var leftAngle = robot.Th + halfFov;
-        var rightAngle = robot.Th - halfFov;
-        var leftEnd = new Vec3(cx + Math.Cos(leftAngle) * maxRange, camY, cy + Math.Sin(leftAngle) * maxRange);
-        var rightEnd = new Vec3(cx + Math.Cos(rightAngle) * maxRange, camY, cy + Math.Sin(rightAngle) * maxRange);
+        var cosP = Math.Cos(mountPitch);
+        var sinP = Math.Sin(mountPitch);
+        var rayRange = sinP < -1e-4 && camY > supportY
+            ? Math.Min(maxRange, (camY - supportY) / (-sinP))
+            : maxRange;
+        var horizRange = cosP * rayRange;
+        var endY = camY + sinP * rayRange;
+
+        var leftAngle = camTh + halfFov;
+        var rightAngle = camTh - halfFov;
+        var leftEnd = new Vec3(cx + Math.Cos(leftAngle) * horizRange, endY, cy + Math.Sin(leftAngle) * horizRange);
+        var rightEnd = new Vec3(cx + Math.Cos(rightAngle) * horizRange, endY, cy + Math.Sin(rightAngle) * horizRange);
 
         var arc = new List<Vec3>(CameraArcSegments + 1);
         for (var i = 0; i <= CameraArcSegments; i++)
         {
             var t = (double)i / CameraArcSegments;
             var ang = rightAngle + (leftAngle - rightAngle) * t;
-            arc.Add(new Vec3(cx + Math.Cos(ang) * maxRange, camY, cy + Math.Sin(ang) * maxRange));
+            arc.Add(new Vec3(cx + Math.Cos(ang) * horizRange, endY, cy + Math.Sin(ang) * horizRange));
         }
 
         var sinHalf = Math.Sin(halfFov);
+        var tanHalf = Math.Tan(halfFov);
         var detVisuals = new List<DebugCameraDetectionVisual>(frame.Detections.Count);
         for (var i = 0; i < frame.Detections.Count; i++)
         {
             var det = frame.Detections[i];
-            // offset_x = -sin(bearing) / sin(halfFov) => 反推相机观测方位角（含噪声与延迟，非真值）
-            var sinBearing = Math.Clamp(-det.OffsetX * sinHalf, -1.0, 1.0);
-            var bearing = Math.Asin(sinBearing);
-            var worldAngle = robot.Th + bearing;
+            // offset_x 反推相机观测方位角（含噪声与延迟，非真值）；5DoF 模式与 SimulatedCamera.TryAddCandidate3D 同源。
+            var bearing = hasPose3D
+                ? Math.Atan(-det.OffsetX * tanHalf)
+                : Math.Asin(Math.Clamp(-det.OffsetX * sinHalf, -1.0, 1.0));
+            var worldAngle = camTh + bearing;
             var estRange = Math.Clamp(det.EstimatedRange ?? (maxRange * 0.5), 0.12, maxRange);
-            var rayEnd = new Vec3(cx + Math.Cos(worldAngle) * estRange, camY + 0.008, cy + Math.Sin(worldAngle) * estRange);
+            var detY = hasPose3D
+                ? Math.Max(supportY, camY + sinP * estRange + 0.008)
+                : camY + 0.008;
+            var rayEnd = new Vec3(
+                cx + Math.Cos(worldAngle) * (hasPose3D ? cosP * estRange : estRange),
+                detY,
+                cy + Math.Sin(worldAngle) * (hasPose3D ? cosP * estRange : estRange));
             detVisuals.Add(new DebugCameraDetectionVisual(
                 det.Label,
                 det.Confidence,

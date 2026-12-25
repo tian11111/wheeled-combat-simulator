@@ -50,7 +50,9 @@ public static class DesktopSettingsDiff
             && SetEqual(left?.SensorDisabled, right?.SensorDisabled)
             && SensorOffsetsEqual(left?.SensorOffsets, right?.SensorOffsets)
             && (left?.UsCollisionPack ?? "") == (right?.UsCollisionPack ?? "")
-            && (left?.ThemCollisionPack ?? "") == (right?.ThemCollisionPack ?? "");
+            && (left?.ThemCollisionPack ?? "") == (right?.ThemCollisionPack ?? "")
+            && (left?.UsRigPath ?? "") == (right?.UsRigPath ?? "")
+            && (left?.ThemRigPath ?? "") == (right?.ThemRigPath ?? "");
 
     private static bool MatchOverridesEqual(MatchOverrides? left, MatchOverrides? right)
         => (left?.PhysicsBackendOverride ?? "") == (right?.PhysicsBackendOverride ?? "")
