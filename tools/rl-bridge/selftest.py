@@ -580,6 +580,45 @@ def test_v2_rl_env_cross_language() -> None:
     print("OK v2 rl-env cross-language leg (real C# 26-dim obs -> runner v2 actions)")
 
 
+def test_v3_e2e_contract_and_real_mode() -> None:
+    contract_v3 = runner.ScoreBlockContract.load("v3_e2e")
+    np = contract_v3.numpy
+    check(contract_v3.observation_size == 32, contract_v3.observation_size)
+    obs32 = [float((i - 16) / 32.0) for i in range(32)]
+    payload32 = json.dumps({"requestId": 7, "rlObservationV3E2E": obs32}) + "\n"
+    payload26 = json.dumps({"requestId": 8, "rlObservationV2": obs32[:26]}) + "\n"
+
+    stub_res = run_runner(["--stub", "--obs-profile", "v3_e2e"], payload32 + payload26)
+    check(stub_res.returncode == 0, stub_res.stderr)
+    lines = stub_res.stdout.splitlines()
+    check(len(lines) == 2, lines)
+    a1, a2 = parse_action(lines[0]), parse_action(lines[1])
+    check(a1["requestId"] == 7 and a1["actionSpace"] == "normalized_v2" and a1["edgeShield"] is True, a1)
+    check(a2["requestId"] == 8 and a2["v"] == 0.0 and a2["w"] == 0.0, a2)
+    check("missing rlObservationV3E2E" in stub_res.stderr, stub_res.stderr)
+
+    try:
+        import torch  # noqa: F401
+        from stable_baselines3 import PPO
+    except ImportError as exc:
+        SKIPS.append(f"v3_e2e real-mode skipped: torch/stable-baselines3 unavailable ({exc})")
+        return
+
+    with tempfile.TemporaryDirectory() as work:
+        m32 = Path(work) / "ppo_32.zip"
+        make_tiny_ppo(m32, 32)
+        model = PPO.load(str(m32), device="cpu")
+        exp_a, _ = model.predict(np.asarray(obs32, np.float32), deterministic=True)
+        ev, ew = contract_v3.action_to_vw(exp_a)
+        res = run_runner(["--checkpoint", str(m32)], payload32)
+        check(res.returncode == 0, res.stderr)
+        act = parse_action(res.stdout.strip())
+        check(act["actionSpace"] == "normalized_v2" and act["edgeShield"] is True, act)
+        check(abs(act["v"] - ev) < 1e-6 and abs(act["w"] - ew) < 1e-6, (act, (ev, ew)))
+        check("profile=v3_e2e" in res.stderr and "observation=(32,)" in res.stderr, res.stderr)
+    print("OK v3_e2e contract + stub + real mode (auto-detect 32-dim)")
+
+
 TESTS = (
     ("cli contract", test_cli_contract),
     ("contract unit", test_contract_unit),
@@ -591,6 +630,7 @@ TESTS = (
     ("v2 contract and stub stream", test_v2_contract_and_stub_stream),
     ("v2 real mode", test_v2_real_mode),
     ("v2 rl-env cross-language", test_v2_rl_env_cross_language),
+    ("v3_e2e contract and real mode", test_v3_e2e_contract_and_real_mode),
 )
 
 

@@ -301,8 +301,24 @@ public sealed class DesktopLiveDriver : IDisposable
                     _engine.Arm();
                     if (_exhibitionActive && !_handoffDone && _handoffReason is null)
                     {
-                        // 展演交接从下一个 tick 开始预推进（预推进前我方必须 Tick(null)）。
-                        _handoffPending = true;
+                        if (_usProfile.IsE2E)
+                        {
+                            if (_usBridge is not { IsRunning: true })
+                            {
+                                AbortHandoff(_usStartupFault ?? "外部控制器进程在开赛前退出");
+                            }
+                            else
+                            {
+                                _exhibitionSession = ScoreBlockExhibition.ExhibitionSession.CreateFromT0(
+                                    _engine, _usProfile.FallbackController);
+                                _handoffDone = true;
+                            }
+                        }
+                        else
+                        {
+                            // 展演交接从下一个 tick 开始预推进（预推进前我方必须 Tick(null)）。
+                            _handoffPending = true;
+                        }
                     }
                     break;
                 case DriverCommandKind.Pause:

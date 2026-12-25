@@ -203,6 +203,7 @@ def make_env_factory(dotnet: str, cli_dll: Path, scenario: Path,
                      edge_shield: bool = False, opponent_pool: str | None = None,
                      us_pack: str | None = None, them_pack: str | None = None,
                      dr: str = "off", dr_buckets: int = 0,
+                     start_phase: str = "score_block", random_start_prob: float = 0.0,
                      max_policy_ticks: int = MAX_POLICY_TICKS):
     """Return a cloudpickle-compatible subprocess worker initializer."""
     def create():
@@ -212,7 +213,8 @@ def make_env_factory(dotnet: str, cli_dll: Path, scenario: Path,
                              reward=reward, obs_profile=obs_profile,
                              edge_shield=edge_shield, opponent_pool=opponent_pool,
                              us_pack=us_pack, them_pack=them_pack,
-                             dr=dr, dr_buckets=dr_buckets)
+                             dr=dr, dr_buckets=dr_buckets,
+                             start_phase=start_phase, random_start_prob=random_start_prob)
     return create
 
 
@@ -253,6 +255,8 @@ def main() -> None:
         parser.error("--max-policy-ticks must be positive")
     if args.dr_buckets < 0:
         parser.error("--dr-buckets must be non-negative")
+    if not (0.0 <= float(args.random_start_prob or 0.0) <= 1.0):
+        parser.error("--random-start-prob must be in [0, 1]")
     try:
         n_steps, checkpoint_calls = resolve_vector_config(args.n_envs, args.checkpoint_interval)
         net_arch = _parse_net_arch(args.net_arch)
@@ -309,7 +313,9 @@ def main() -> None:
                             reward=args.reward, obs_profile=args.obs_profile,
                             edge_shield=args.edge_shield, opponent_pool=args.opponent_pool,
                             us_pack=args.us_pack, them_pack=args.them_pack,
-                            dr=args.dr, dr_buckets=args.dr_buckets)
+                            dr=args.dr, dr_buckets=args.dr_buckets,
+                            start_phase=args.start_phase,
+                            random_start_prob=float(args.random_start_prob or 0.0))
         monitored_env = Monitor(env, filename=str(monitor_path), info_keywords=INFO_LOG_FIELDS)
     else:
         vector_env = SubprocVecEnv(
@@ -320,6 +326,8 @@ def main() -> None:
                               edge_shield=args.edge_shield, opponent_pool=args.opponent_pool,
                               us_pack=args.us_pack, them_pack=args.them_pack,
                               dr=args.dr, dr_buckets=args.dr_buckets,
+                              start_phase=args.start_phase,
+                              random_start_prob=float(args.random_start_prob or 0.0),
                               max_policy_ticks=args.max_policy_ticks)
              for index in range(args.n_envs)],
             start_method="spawn")
@@ -372,6 +380,8 @@ def main() -> None:
         "them_pack": args.them_pack,
         "dr": args.dr,
         "dr_buckets": args.dr_buckets,
+        "start_phase": args.start_phase,
+        "random_start_prob": float(args.random_start_prob or 0.0),
         "init_model": str(init_model_path) if init_model_path is not None else None,
         "net_arch": net_arch,
         "ent_coef_override": args.ent_coef,
@@ -446,12 +456,19 @@ def main() -> None:
                 "nearest_debuff_exists",
                 "target_push_outward_forward",
                 "target_push_outward_left",
-            ] if args.obs_profile == "v2" else [])),
+            ] if args.obs_profile in ("v2", "v3_e2e") else []) + ([
+                "nearest_mount_point_relative_forward/platform_side",
+                "nearest_mount_point_relative_left/platform_side",
+                "platform_center_relative_forward/platform_side",
+                "platform_center_relative_left/platform_side",
+                "us_full_on",
+                "us_pitch/(pi/2)",
+            ] if args.obs_profile == "v3_e2e" else [])),
             "block_coordinates_are_simulator_ground_truth": True,
         },
         "action": (
             "Box(-1,1)^2 -> normalized v/w scaled in C# by vehicle.MaxSpeed & min(vehicle.MaxTurnRate, 3.0)"
-            if args.obs_profile == "v2"
+            if args.obs_profile in ("v2", "v3_e2e")
             else "Box(-1,1)^2 -> v=action[0] m/s, w=2*action[1] rad/s"
         ),
         "code_identity": code_identity(repo_root),

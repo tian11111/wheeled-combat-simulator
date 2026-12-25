@@ -100,7 +100,7 @@ public static class ControllerWiring
                 : (new ControllerProfile(), false, null);
         }
 
-        if (profile.IsExhibition)
+        if (profile.IsRlManaged)
         {
             if (!isUs)
             {
@@ -125,7 +125,7 @@ public static class ControllerWiring
                     ? $"{roleLabel}外部控制器预检超时，保留外部控制器（可能是首帧模型加载慢于 TimeoutMs，建议 ≥ 5000 ms）：{preflight.Message}"
                     : $"{roleLabel}外部控制器预检失败，本场回退内置 FSM：{preflight.Message}（设置已保存，修复后重新应用即可）");
             return timeout
-                ? (profile, profile.IsExhibition, notice)
+                ? (profile, profile.IsRlManaged, notice)
                 : (new ControllerProfile(), false, notice);
         }
 
@@ -134,10 +134,10 @@ public static class ControllerWiring
             var warning = new ControllerNotice(
                 ControllerNoticeKinds.Warning,
                 $"{roleLabel}：{preflight.LegacyPathNotice}");
-            return (profile, profile.IsExhibition, warning);
+            return (profile, profile.IsRlManaged, warning);
         }
 
-        return (profile, profile.IsExhibition, null);
+        return (profile, profile.IsRlManaged, null);
     }
 
     private static ControllerNotice? CombineNotices(ControllerNotice? usNotice, ControllerNotice? themNotice)

@@ -279,9 +279,10 @@ public sealed class SettingsInteractionTests
         { "settings: vision.maxAgeMs must be between 1 and 5000.", "帧过期窗口必须在 1–5000 ms 之间。" },
         { "settings: usController must be present.", "缺少控制器设置（usController）。" },
         { "settings: themController must be present.", "缺少控制器设置（themController）。" },
-        { "settings: usController.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'.", "我方控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition。" },
-        { "settings: themController.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'.", "对手控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition。" },
+        { "settings: usController.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external', 'external_exhibition' or 'external_e2e'.", "我方控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition / external_e2e。" },
+        { "settings: themController.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external', 'external_exhibition' or 'external_e2e'.", "对手控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition / external_e2e。" },
         { "settings: themController.mode 'external_exhibition' is only supported for usController.", "SCORE_BLOCK RL 展演（external_exhibition）仅支持我方控制器。" },
+        { "settings: themController.mode 'external_e2e' is only supported for usController.", "端到端 RL（external_e2e）仅支持我方控制器。" },
         { "settings: usController.command is required for an external controller.", "我方选择外部命令时必须填写启动命令。" },
         { "settings: themController.command is required for an external controller.", "对手选择外部命令时必须填写启动命令。" },
         { "settings: usController.timeoutMs must be between 1 and 5000.", "我方控制器超时必须在 1–5000 ms 之间。" },
@@ -397,7 +398,7 @@ public sealed class SettingsInteractionTests
     }
 
     /// <summary>Validate 区域里 "settings: " 字面量的对照数量 (模板增删必须先改映射并更新此数)。</summary>
-    private const int ValidateTemplateCount = 37;
+    private const int ValidateTemplateCount = 38;
 
     private static List<string> ScanValidateMessageLiterals()
     {
@@ -558,6 +559,42 @@ public sealed class SettingsInteractionTests
         };
         var themErr = Assert.Single(badThem.Validate());
         Assert.Contains("仅支持我方控制器", SettingsValidationMessages.Localize(themErr));
+    }
+
+    [Fact]
+    public void ExternalE2E_ValidatesLocalizesAndBlocksFastReplay()
+    {
+        var usE2E = Base() with
+        {
+            UsController = new ControllerProfile
+            {
+                Mode = ControllerModes.ExternalE2E,
+                Command = "py -3.12 runner.py",
+                TimeoutMs = 5000,
+                FallbackController = ControllerModes.Aggressor,
+            },
+        };
+        Assert.True(usE2E.IsValid);
+        Assert.True(usE2E.UsController.IsExternal);
+        Assert.True(usE2E.UsController.IsE2E);
+        Assert.True(usE2E.UsController.IsRlManaged);
+
+        var badThemE2E = Base() with
+        {
+            ThemController = new ControllerProfile
+            {
+                Mode = ControllerModes.ExternalE2E,
+                Command = "py -3.12 runner.py",
+                TimeoutMs = 5000,
+            },
+        };
+        var err = Assert.Single(badThemE2E.Validate());
+        Assert.Contains("external_e2e", SettingsValidationMessages.Localize(err));
+        Assert.Contains("仅支持我方控制器", SettingsValidationMessages.Localize(err));
+
+        var eligibility = DesktopFastReplay.CheckEligibility(
+            usE2E, ControllerAssignment.BuiltIn, editorActive: false, realReviewOpen: false, alreadyRunning: false);
+        Assert.False(eligibility.Allowed);
     }
 
     /// <summary>扫出源码里所有 <paramref name="name"/>+(...) 调用 (括号配平), 含嵌套参数。</summary>

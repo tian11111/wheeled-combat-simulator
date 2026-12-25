@@ -75,7 +75,8 @@ SCORE_BLOCK_RL_DIR = REPO_ROOT / "controllers" / "score_block_rl"
 #: ``gym_env.py``（OBSERVATION_DIMS={"v1": 11, "v2": 26}）。观测向量本身只由 C# 构造。
 OBSERVATION_SIZE = 11
 OBSERVATION_SIZE_V2 = 26
-OBS_PROFILES = {"v1": OBSERVATION_SIZE, "v2": OBSERVATION_SIZE_V2}
+OBSERVATION_SIZE_V3_E2E = 32
+OBS_PROFILES = {"v1": OBSERVATION_SIZE, "v2": OBSERVATION_SIZE_V2, "v3_e2e": OBSERVATION_SIZE_V3_E2E}
 ACTION_SPACE_NORMALIZED_V2 = "normalized_v2"
 ACTION_SIZE = 2
 
@@ -355,11 +356,13 @@ def load_sb3_policy(
             resolved_profile = "v1"
         elif shape == (OBSERVATION_SIZE_V2,):
             resolved_profile = "v2"
+        elif shape == (OBSERVATION_SIZE_V3_E2E,):
+            resolved_profile = "v3_e2e"
         else:
             raise ModelError(
                 f"{checkpoint.name}: observation shape {shape} is incompatible; expected "
-                f"{(OBSERVATION_SIZE,)} or {(OBSERVATION_SIZE_V2,)}. Models trained with the "
-                "previous 9-value observation must be retrained "
+                f"{(OBSERVATION_SIZE,)}, {(OBSERVATION_SIZE_V2,)} or {(OBSERVATION_SIZE_V3_E2E,)}. "
+                "Models trained with the previous 9-value observation must be retrained "
                 "(controllers/score_block_rl/evaluate.py, .trellis/spec/sim/index.md).")
     else:
         if requested_profile not in OBS_PROFILES:
@@ -382,6 +385,14 @@ def load_sb3_policy(
 
 def _carrier_of(frame: dict[str, Any], obs_profile: str = "v1") -> tuple[str | None, Any]:
     """返回 (载体名, 原始数组)；无合法载体 → (None, None)。"""
+    if obs_profile == "v3_e2e":
+        if "rlObservationV3E2E" in frame:
+            return "rlObservationV3E2E", frame["rlObservationV3E2E"]
+        if frame.get("type") in ("reset", "step") and "obs" in frame:
+            return "obs", frame["obs"]
+        if "rlObservation" in frame or "rlObservationV2" in frame:
+            return "rlObservation_missing_v3_e2e", None
+        return None, None
     if obs_profile == "v2":
         if "rlObservationV2" in frame:
             return "rlObservationV2", frame["rlObservationV2"]
@@ -469,6 +480,8 @@ def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) ->
                     stats["zero"] += 1
                 elif carrier == "rlObservation_missing_v2":
                     reason = "missing rlObservationV2 for 26-dim v2 policy (host sent 11-dim rlObservation only)"
+                elif carrier == "rlObservation_missing_v3_e2e":
+                    reason = "missing rlObservationV3E2E for 32-dim v3_e2e policy"
                 else:
                     try:
                         observation = contract.parse_observation(raw_obs)
@@ -485,7 +498,7 @@ def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) ->
             try:
                 action = policy.act(observation)
                 v, w = contract.action_to_vw(action)
-                active_action_space = ACTION_SPACE_NORMALIZED_V2 if contract.obs_profile == "v2" else None
+                active_action_space = ACTION_SPACE_NORMALIZED_V2 if contract.obs_profile in ("v2", "v3_e2e") else None
                 active_edge_shield = True if edge_shield else None
             except Exception as exc:
                 reason = f"policy failed: {type(exc).__name__}: {exc}"
@@ -536,14 +549,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="SB3 checkpoint .zip, or a directory containing "
                              "ppo_score_block.zip / checkpoints/rl_model_*_steps.zip. "
                              "Required in real mode.")
-    parser.add_argument("--obs-profile", default="auto", choices=("auto", "v1", "v2"),
-                        help="observation contract: auto detects (11,) vs (26,) from checkpoint; "
+    parser.add_argument("--obs-profile", default="auto", choices=("auto", "v1", "v2", "v3_e2e"),
+                        help="observation contract: auto detects (11,) vs (26,) vs (32,) from checkpoint; "
                              "stub defaults to v1 when auto.")
     shield_group = parser.add_mutually_exclusive_group()
     shield_group.add_argument("--edge-shield", dest="edge_shield", action="store_true", default=None,
-                              help="request C# host platform-edge safety shield (default: on for v2, off for v1).")
+                              help="request C# host platform-edge safety shield (default: on for v2/v3_e2e, off for v1).")
     shield_group.add_argument("--no-edge-shield", dest="edge_shield", action="store_false",
-                              help="disable C# host platform-edge safety shield even for v2.")
+                              help="disable C# host platform-edge safety shield even for v2/v3_e2e.")
     parser.add_argument("--stub", action="store_true",
                         help="synthetic deterministic policy for protocol-link tests "
                              "(no torch/SB3, no weights)")
@@ -580,8 +593,8 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_MODEL
         contract = base_contract.with_profile(resolved_profile)
 
-    effective_edge_shield = (resolved_profile == "v2") if args.edge_shield is None else bool(args.edge_shield)
-    action_space_label = ACTION_SPACE_NORMALIZED_V2 if resolved_profile == "v2" else "legacy_physical"
+    effective_edge_shield = (resolved_profile in ("v2", "v3_e2e")) if args.edge_shield is None else bool(args.edge_shield)
+    action_space_label = ACTION_SPACE_NORMALIZED_V2 if resolved_profile in ("v2", "v3_e2e") else "legacy_physical"
     _err(f"{TAG} contract=controllers/score_block_rl/gym_env.py "
          f"profile={resolved_profile} observation={contract.observation_size} action={contract.action_size} "
          f"action_space={action_space_label} edge_shield={effective_edge_shield} "

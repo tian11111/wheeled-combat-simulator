@@ -98,6 +98,13 @@ public sealed record Observation : IProtocolMessage
     /// </summary>
     public double[]? RlObservationV2 { get; init; }
 
+    /// <summary>
+    /// t=0 端到端展演路径专用的 32 维 v3_e2e RL 观测（前 26 项与 <see cref="RlObservationV2"/>
+    /// 逐位一致，末尾追加相对登台点、相对台中心、FullOn 与 Pitch）。
+    /// 加性字段: null 时不序列化，既有 v1/v2 与普通 match/rl-env 线格式字节不变。
+    /// </summary>
+    public double[]? RlObservationV3E2E { get; init; }
+
     public IEnumerable<string> Validate()
     {
         if (string.IsNullOrWhiteSpace(Version))
@@ -167,6 +174,18 @@ public sealed record Observation : IProtocolMessage
                 if (!double.IsFinite(RlObservationV2[i]))
                 {
                     yield return $"observation: rlObservationV2[{i}] must be finite.";
+                    break;
+                }
+            }
+        }
+
+        if (RlObservationV3E2E is not null)
+        {
+            for (var i = 0; i < RlObservationV3E2E.Length; i++)
+            {
+                if (!double.IsFinite(RlObservationV3E2E[i]))
+                {
+                    yield return $"observation: rlObservationV3E2E[{i}] must be finite.";
                     break;
                 }
             }

@@ -19,7 +19,7 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 from stable_baselines3 import PPO
 
-from gym_env import DR_MODES, OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
+from gym_env import DR_MODES, OBSERVATION_DIMS, REWARD_VARIANTS, START_PHASES, ScoreBlockEnv, resolve_dotnet_executable
 from splits import TRAIN_EPISODE_SEEDS
 from train_artifacts import sha256_file
 from train_config import TRAIN_SEED
@@ -32,11 +32,53 @@ def _parse_net_arch(raw: str) -> list[int]:
     return sizes
 
 
+def _hybrid_teacher_action(
+    obs: np.ndarray,
+    teacher_v2: PPO,
+    off_ticks: int,
+    post_mount_ticks: int,
+) -> tuple[np.ndarray, int, int, bool]:
+    """3-phase Markov Hybrid Teacher: mount -> reverse into center -> DR-PPO v2 block pushing."""
+    full_on = float(obs[30]) >= 0.5
+    if not full_on:
+        off_ticks += 1
+        post_mount_ticks = 0
+        if off_ticks > 120 and (off_ticks - 120) % 40 < 12:
+            return np.asarray([0.45, 0.6], dtype=np.float32), off_ticks, post_mount_ticks, True
+        mf, ml = float(obs[26]), float(obs[27])
+        edge_nx, edge_ny = float(obs[14]), float(obs[15])
+        near_lip = math.hypot(mf, ml) <= 0.04 or float(obs[6]) >= 0.5
+        if near_lip and math.hypot(edge_nx, edge_ny) > 0.1:
+            # Perpendicular to the 6 cm step wall: nose along outward normal => tail strictly inward.
+            err = math.atan2(edge_ny, edge_nx)
+            if abs(err) > 0.45:
+                return np.asarray([0.0, float(np.clip(err * 1.1, -0.65, 0.65))], dtype=np.float32), off_ticks, post_mount_ticks, True
+            return np.asarray([-0.95, float(np.clip(err * 1.2, -0.40, 0.40))], dtype=np.float32), off_ticks, post_mount_ticks, True
+        err = math.atan2(-ml, -mf)
+        if abs(err) > 0.16:
+            return np.asarray([0.0, float(np.clip(err * 1.1, -0.65, 0.65))], dtype=np.float32), off_ticks, post_mount_ticks, True
+        return np.asarray([-0.92, float(np.clip(err * 1.4, -0.45, 0.45))], dtype=np.float32), off_ticks, post_mount_ticks, True
+
+    off_ticks = 0
+    if float(obs[13]) < 0.32 and math.hypot(float(obs[0]), float(obs[1])) * 2.4 > 0.42 and post_mount_ticks < 35:
+        post_mount_ticks += 1
+        err_c = math.atan2(-float(obs[29]), -float(obs[28]))
+        return np.asarray([-0.90, float(np.clip(err_c * 1.3, -0.60, 0.60))], dtype=np.float32), off_ticks, post_mount_ticks, True
+
+    action, _ = teacher_v2.predict(np.asarray(obs[:26], dtype=np.float32), deterministic=True)
+    return np.asarray(action, dtype=np.float32), off_ticks, post_mount_ticks, False
+
+
 def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
     seeds: list[int] = list(args_dict["seeds"])  # type: ignore[arg-type]
     max_speed = float(args_dict["max_speed"])
     max_turn = float(args_dict["max_turn"])
     gamma = float(args_dict["gamma"])
+    teacher_path = args_dict.get("teacher_v2_model")
+    teacher_v2: PPO | None = None
+    if teacher_path:
+        torch.set_num_threads(1)
+        teacher_v2 = PPO.load(str(teacher_path), device="cpu")
     results: list[dict[str, object]] = []
 
     with ScoreBlockEnv(
@@ -46,7 +88,7 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
         duration=120.0,
         seed_pool=seeds,
         max_policy_ticks=int(args_dict["max_policy_ticks"]),
-        trace=True,
+        trace=(teacher_v2 is None),
         reward=str(args_dict["reward"]),
         obs_profile=str(args_dict["obs_profile"]),
         edge_shield=bool(args_dict["edge_shield"]),
@@ -55,6 +97,8 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
         them_pack=args_dict["them_pack"],  # type: ignore[arg-type]
         dr=str(args_dict.get("dr", "off")),
         dr_buckets=int(args_dict.get("dr_buckets", 0)),
+        start_phase=str(args_dict.get("start_phase", "score_block")),
+        random_start_prob=float(args_dict.get("random_start_prob", 0.0)),
     ) as env:
         for seed in seeds:
             obs, info = env.reset(seed=seed)
@@ -69,30 +113,44 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
             ep_obs: list[np.ndarray] = []
             ep_act: list[np.ndarray] = []
             ep_rew: list[float] = []
+            ep_mc: list[bool] = []
             keep_mask: list[bool] = []
             locked_target = int(info.get("target_index", -1))
             init_us = (info.get("trace") or {}).get("us") or {}
             pre_state = init_us.get("fsm_state")
             pre_target_idx = int(init_us.get("score_target_index", -1))
             all_states = bool(args_dict["all_states"])
+            off_ticks = 0
+            post_mount_ticks = 0
             last_info = info
             total_reward = 0.0
             for _ in range(int(args_dict["max_policy_ticks"])):
-                next_obs, reward, terminated, truncated, step_info = env.step_fsm()
-                trace_us = (step_info.get("trace") or {}).get("us") or {}
-                fsm_v = float(trace_us.get("v", 0.0))
-                fsm_w = float(trace_us.get("w", 0.0))
-                norm_v = float(np.clip(fsm_v / max_speed, -1.0, 1.0))
-                norm_w = float(np.clip(fsm_w / max_turn, -1.0, 1.0))
-                ep_obs.append(np.asarray(obs, dtype=np.float32))
-                ep_act.append(np.asarray([norm_v, norm_w], dtype=np.float32))
-                ep_rew.append(float(reward))
-                keep_mask.append(all_states or (pre_state == "SCORE_BLOCK" and pre_target_idx == locked_target))
+                if teacher_v2 is not None:
+                    act, off_ticks, post_mount_ticks, is_mc = _hybrid_teacher_action(
+                        obs, teacher_v2, off_ticks, post_mount_ticks)
+                    next_obs, reward, terminated, truncated, step_info = env.step(act)
+                    ep_obs.append(np.asarray(obs, dtype=np.float32))
+                    ep_act.append(np.clip(act, -1.0, 1.0).astype(np.float32))
+                    ep_rew.append(float(reward))
+                    ep_mc.append(is_mc)
+                    keep_mask.append(True)
+                else:
+                    next_obs, reward, terminated, truncated, step_info = env.step_fsm()
+                    trace_us = (step_info.get("trace") or {}).get("us") or {}
+                    fsm_v = float(trace_us.get("v", 0.0))
+                    fsm_w = float(trace_us.get("w", 0.0))
+                    norm_v = float(np.clip(fsm_v / max_speed, -1.0, 1.0))
+                    norm_w = float(np.clip(fsm_w / max_turn, -1.0, 1.0))
+                    ep_obs.append(np.asarray(obs, dtype=np.float32))
+                    ep_act.append(np.asarray([norm_v, norm_w], dtype=np.float32))
+                    ep_rew.append(float(reward))
+                    ep_mc.append(False)
+                    keep_mask.append(all_states or (pre_state == "SCORE_BLOCK" and pre_target_idx == locked_target))
+                    pre_state = trace_us.get("fsm_state")
+                    pre_target_idx = int(trace_us.get("score_target_index", -1))
                 total_reward += float(reward)
                 obs = next_obs
                 last_info = step_info
-                pre_state = trace_us.get("fsm_state")
-                pre_target_idx = int(trace_us.get("score_target_index", -1))
                 if terminated or truncated:
                     break
 
@@ -108,10 +166,12 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
                 kept_obs = np.stack(ep_obs, axis=0)[mask]
                 kept_act = np.stack(ep_act, axis=0)[mask]
                 kept_ret = returns[mask]
+                kept_mc = np.asarray(ep_mc, dtype=bool)[mask]
             else:
                 kept_obs = np.zeros((0, len(obs)), dtype=np.float32)
                 kept_act = np.zeros((0, 2), dtype=np.float32)
                 kept_ret = np.zeros((0,), dtype=np.float32)
+                kept_mc = np.zeros((0,), dtype=bool)
 
             results.append({
                 "seed": seed,
@@ -120,12 +180,15 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
                 "us_block_scores": int(last_info.get("us_block_scores", 0)),
                 "us_drops": int(last_info.get("us_drops", 0)),
                 "us_debuff_pushes": int(last_info.get("us_debuff_pushes", 0)),
+                "mounted_ever": bool(last_info.get("mounted_ever", False)),
+                "center_reached": bool(last_info.get("center_reached", False)),
                 "policy_ticks": int(last_info.get("policy_ticks", raw_count)),
                 "raw_transitions": raw_count,
                 "total_reward": float(total_reward),
                 "obs": kept_obs,
                 "act": kept_act,
                 "ret": kept_ret,
+                "mc": kept_mc,
             })
     return results
 
@@ -161,6 +224,9 @@ def main() -> None:
     parser.add_argument("--them-pack", default=None)
     parser.add_argument("--dr", default="off", choices=list(DR_MODES))
     parser.add_argument("--dr-buckets", type=int, default=0)
+    parser.add_argument("--start-phase", default="score_block", choices=list(START_PHASES))
+    parser.add_argument("--random-start-prob", type=float, default=0.0)
+    parser.add_argument("--teacher-v2-model", default=None)
     parser.add_argument("--reward", default="combat-v1", choices=list(REWARD_VARIANTS))
     parser.add_argument("--net-arch", default="128,128")
     parser.add_argument("--epochs", type=int, default=30)
@@ -187,6 +253,16 @@ def main() -> None:
         cli_dll = repo_root / cli_dll
     cli_dll = cli_dll.resolve()
     dotnet = resolve_dotnet_executable(args.dotnet)
+
+    teacher_v2_model: str | None = None
+    if args.teacher_v2_model:
+        tp = Path(args.teacher_v2_model).expanduser()
+        if not tp.is_absolute():
+            tp = repo_root / tp
+        tp = tp.resolve()
+        if not tp.is_file():
+            raise FileNotFoundError(f"--teacher-v2-model not found: {tp}")
+        teacher_v2_model = str(tp)
 
     scenario_data = json.loads(scenario.read_text(encoding="utf-8"))
     us_profile = (scenario_data.get("vehicles") or {}).get("us") or {}
@@ -221,6 +297,9 @@ def main() -> None:
             "them_pack": args.them_pack,
             "dr": args.dr,
             "dr_buckets": args.dr_buckets,
+            "start_phase": args.start_phase,
+            "random_start_prob": args.random_start_prob,
+            "teacher_v2_model": teacher_v2_model,
             "reward": args.reward,
             "gamma": args.gamma,
             "max_speed": max_speed,
@@ -238,14 +317,29 @@ def main() -> None:
     valid_eps = [ep for ep in episodes if not ep["no_score_block"]]
     no_sb_count = len(episodes) - len(valid_eps)
     total_raw_transitions = sum(int(ep["raw_transitions"]) for ep in valid_eps)
-    kept_eps = [
-        ep for ep in valid_eps
-        if (args.keep_drops or (int(ep["us_drops"]) == 0 and int(ep["us_debuff_pushes"]) == 0))
-        and len(ep["ret"]) > 0
-    ]
+    hybrid_mode = teacher_v2_model is not None
+    if hybrid_mode:
+        kept_eps = [
+            ep for ep in valid_eps
+            if bool(ep.get("mounted_ever", False))
+            and int(ep["us_drops"]) == 0
+            and int(ep["us_debuff_pushes"]) == 0
+            and int(ep["us_block_scores"]) >= 1
+            and len(ep["ret"]) > 0
+        ]
+    else:
+        kept_eps = [
+            ep for ep in valid_eps
+            if (args.keep_drops or (int(ep["us_drops"]) == 0 and int(ep["us_debuff_pushes"]) == 0))
+            and len(ep["ret"]) > 0
+        ]
     filtered_score_block_transitions = sum(len(ep["ret"]) for ep in kept_eps)
     dropped_filtered = len(valid_eps) - len(kept_eps)
     scored_kept = sum(int(ep["us_block_scores"]) > 0 for ep in kept_eps)
+    mounted_episodes = sum(bool(ep.get("mounted_ever", False)) for ep in valid_eps)
+    center_reached_episodes = sum(bool(ep.get("center_reached", False)) for ep in valid_eps)
+    scored_2_episodes = sum(int(ep["us_block_scores"]) >= 2 for ep in valid_eps)
+    scored_1_episodes = sum(int(ep["us_block_scores"]) == 1 for ep in valid_eps)
     if not kept_eps:
         raise RuntimeError("no demonstration episodes kept for BC training")
 
@@ -258,10 +352,18 @@ def main() -> None:
         obs_all = np.concatenate([ep["obs"] for ep in ep_list], axis=0).astype(np.float32)  # type: ignore[arg-type]
         act_all = np.concatenate([ep["act"] for ep in ep_list], axis=0).astype(np.float32)  # type: ignore[arg-type]
         ret_all = np.concatenate([ep["ret"] for ep in ep_list], axis=0).astype(np.float32)  # type: ignore[arg-type]
-        w_all = np.concatenate([
-            np.full(len(ep["ret"]), args.score_weight if int(ep["us_block_scores"]) > 0 else 1.0, dtype=np.float32)  # type: ignore[arg-type]
-            for ep in ep_list
-        ], axis=0)
+        if hybrid_mode:
+            w_chunks = []
+            for ep in ep_list:
+                ep_w = args.score_weight if int(ep["us_block_scores"]) >= 2 else 1.5
+                mc = np.asarray(ep["mc"], dtype=bool)
+                w_chunks.append(np.where(mc, ep_w * 2.0, ep_w).astype(np.float32))
+            w_all = np.concatenate(w_chunks, axis=0)
+        else:
+            w_all = np.concatenate([
+                np.full(len(ep["ret"]), args.score_weight if int(ep["us_block_scores"]) > 0 else 1.0, dtype=np.float32)  # type: ignore[arg-type]
+                for ep in ep_list
+            ], axis=0)
         return obs_all, act_all, ret_all, w_all
 
     train_eps = [ep for i, ep in enumerate(kept_eps) if i not in val_idx]
@@ -421,6 +523,13 @@ def main() -> None:
         "init_std": args.init_std,
         "dr": args.dr,
         "dr_buckets": args.dr_buckets,
+        "start_phase": args.start_phase,
+        "random_start_prob": args.random_start_prob,
+        "teacher_v2_model": teacher_v2_model,
+        "mounted_episodes": mounted_episodes,
+        "center_reached_episodes": center_reached_episodes,
+        "scored_2_episodes": scored_2_episodes,
+        "scored_1_episodes": scored_1_episodes,
         "opponent_pool": args.opponent_pool,
         "us_pack": args.us_pack,
         "them_pack": args.them_pack,

@@ -78,6 +78,8 @@ public static class Program
 
         public bool StartAtScoreBlock => StartAt == "score_block";
 
+        public bool StartAtT0 => StartAt == ScoreBlockExhibition.StartAtT0;
+
         public Scenario BuildScenario(long seed)
         {
             var scenario = ScenarioPath is null ? DefaultScenario() : LoadScenario(ScenarioPath);
@@ -116,6 +118,7 @@ public static class Program
         /// 录的是整场动作流，不能从半场开始，否则回放身份不成立。
         /// </summary>
         public MatchRunner.Options RunnerOptions(bool startAtScoreBlock = false,
+            bool startAtT0 = false,
             DomainRandomizationSummary? domainRandomization = null) => new()
         {
             ControllerUs = ControllerUs,
@@ -123,7 +126,8 @@ public static class Program
             TimeoutMs = TimeoutMs,
             Events = Events,
             StartAtScoreBlock = startAtScoreBlock,
-            ExhibitionFallback = startAtScoreBlock ? ExhibitionFallback : null,
+            StartAtT0 = startAtT0,
+            ExhibitionFallback = (startAtScoreBlock || startAtT0) ? ExhibitionFallback : null,
             DomainRandomization = domainRandomization,
         };
     }
@@ -316,16 +320,16 @@ public static class Program
 
     private static int RunMatch(Options options)
     {
-        if (options.StartAt is not null && !options.StartAtScoreBlock)
+        if (options.StartAt is not null && !options.StartAtScoreBlock && !options.StartAtT0)
         {
-            Console.Error.WriteLine($"--start-at only supports 'score_block', got '{options.StartAt}'");
+            Console.Error.WriteLine($"--start-at only supports 'score_block' or 't0', got '{options.StartAt}'");
             return 2;
         }
         if (options.ExhibitionFallback is not null)
         {
-            if (!options.StartAtScoreBlock)
+            if (!options.StartAtScoreBlock && !options.StartAtT0)
             {
-                Console.Error.WriteLine("--exhibition-fallback requires --start-at score_block");
+                Console.Error.WriteLine("--exhibition-fallback requires --start-at score_block or t0");
                 return 2;
             }
             if (!ScoreBlockExhibition.IsValidExhibitionFallback(options.ExhibitionFallback))
@@ -369,7 +373,10 @@ public static class Program
             var seed = options.Seeds[idx];
             var (scenario, drSummary) = options.BuildScenarioWithDr(seed, idx, drConfig);
             var result = MatchRunner.Run(scenario,
-                options.RunnerOptions(startAtScoreBlock: options.StartAtScoreBlock, domainRandomization: drSummary));
+                options.RunnerOptions(
+                    startAtScoreBlock: options.StartAtScoreBlock,
+                    startAtT0: options.StartAtT0,
+                    domainRandomization: drSummary));
             PrintResult(result);
             if (options.Stats && result.Behavior is { } behavior)
             {

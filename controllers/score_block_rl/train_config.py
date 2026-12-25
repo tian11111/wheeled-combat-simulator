@@ -26,13 +26,15 @@ TRAIN_CONFIG_FIELDS = (
     "reward", "checkpoint_interval",
     "obs_profile", "edge_shield", "opponent_pool", "us_pack", "them_pack",
     "dr", "dr_buckets",
+    "start_phase", "random_start_prob",
     "init_model", "net_arch", "ent_coef", "max_policy_ticks",
     "learning_rate", "target_kl",
 )
 
 #: 与 train.py --reward 的 choices 保持一致 (argparse 不校验默认值, 这里显式校验)。
-REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1")
-OBS_PROFILE_CHOICES = ("v1", "v2")
+REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1")
+OBS_PROFILE_CHOICES = ("v1", "v2", "v3_e2e")
+START_PHASE_CHOICES = ("score_block", "t0")
 DR_CHOICES = ("off", "mild", "heavy", "mixed")
 
 #: 冻结的历史默认值 (单环境 PPO 档), 与 train.py 原常量同值。
@@ -43,10 +45,10 @@ DEFAULT_CLI_DLL = "src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll"
 DEFAULT_SCENARIO = "scenarios/wushu-ring-2026-mujoco.json"
 
 _INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_policy_ticks", "dr_buckets")
-_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile", "dr")
+_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile", "dr", "start_phase")
 _OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "init_model", "net_arch")
 _BOOL_FIELDS = ("edge_shield",)
-_OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "target_kl")
+_OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "target_kl", "random_start_prob")
 
 
 def load_train_config(path: Path) -> dict[str, object]:
@@ -98,6 +100,13 @@ def load_train_config(path: Path) -> dict[str, object]:
     dr_buckets = values.get("dr_buckets")
     if dr_buckets is not None and dr_buckets < 0:
         raise ValueError("字段 'dr_buckets' 不能为负数")
+    start_phase = values.get("start_phase")
+    if start_phase is not None and start_phase not in START_PHASE_CHOICES:
+        raise ValueError(
+            f"字段 'start_phase' 必须是 {', '.join(START_PHASE_CHOICES)} 之一, 收到 {start_phase!r}")
+    rsp = values.get("random_start_prob")
+    if rsp is not None and not (0.0 <= float(rsp) <= 1.0):
+        raise ValueError("字段 'random_start_prob' 必须在 [0, 1] 之间")
     return values
 
 
@@ -142,6 +151,11 @@ def build_argument_parser(config: dict[str, object] | None = None) -> argparse.A
                         help="domain randomization mode: off|mild|heavy|mixed")
     parser.add_argument("--dr-buckets", type=int, default=values.get("dr_buckets", 0),
                         help="deterministic DR bucket count (0 = per-seed DR)")
+    parser.add_argument("--start-phase", default=values.get("start_phase", "score_block"),
+                        choices=list(START_PHASE_CHOICES),
+                        help="episode start phase: score_block (default) or t0 (end-to-end)")
+    parser.add_argument("--random-start-prob", type=float, default=values.get("random_start_prob", 0.0),
+                        help="probability in [0,1] of spawning us on a random straight aisle segment in t0")
     parser.add_argument("--init-model", default=values.get("init_model"),
                         help="optional SB3 PPO checkpoint zip to warm-start from")
     parser.add_argument("--net-arch", default=values.get("net_arch"),

@@ -1391,7 +1391,7 @@ public partial class Main : Node
         {
             _usPreflight = null;
         }
-        else if (probeExternal && (!us.IsExhibition || ControllerWiring.ScenarioSupportsExhibition(scenario)))
+        else if (probeExternal && (!us.IsRlManaged || ControllerWiring.ScenarioSupportsExhibition(scenario)))
         {
             _usPreflight = ControllerPreflight.Run(us, RoleNames.Us, repoRoot);
         }
@@ -1400,7 +1400,7 @@ public partial class Main : Node
         {
             _themPreflight = null;
         }
-        else if (probeExternal && !them.IsExhibition)
+        else if (probeExternal && !them.IsRlManaged)
         {
             _themPreflight = ControllerPreflight.Run(them, RoleNames.Them, repoRoot);
         }
@@ -1432,8 +1432,12 @@ public partial class Main : Node
             _hud?.ShowNotice(notice.Message, ok: !notice.IsRejection);
             return;
         }
-        GD.Print($"[controller] 我方 {us}, 对手 {them}"
-            + (assignment.Exhibition ? " —— Arm 后预推进到 SCORE_BLOCK 再交接" : ""));
+        var suffix = assignment.Us.IsE2E
+            ? " —— Arm 后从 t=0 直接交接外部策略"
+            : assignment.Exhibition
+                ? " —— Arm 后预推进到 SCORE_BLOCK 再交接"
+                : "";
+        GD.Print($"[controller] 我方 {us}, 对手 {them}{suffix}");
     }
 
     private (string Us, string Them) FormatControllerSourceLabels(Scenario? scenario)
@@ -1466,6 +1470,10 @@ public partial class Main : Node
         if (assignment.UsNotice?.IsRejection == true)
         {
             us += "（外部控制器被拒绝）";
+        }
+        else if (assignment.Us.IsE2E)
+        {
+            us += "（t=0 端到端 RL）";
         }
         else if (assignment.Exhibition)
         {

@@ -28,6 +28,12 @@ public static class ScoreBlockExhibition
     /// <summary>v2 对抗观测: 原 11 维 + 15 维（朝向、台沿、对手、减分块、推出方向）。</summary>
     public const int ObservationSizeV2 = 26;
 
+    /// <summary>v3_e2e 端到端观测: 原 26 维 + 6 维（相对登台点、相对台中心、FullOn、Pitch）。</summary>
+    public const int ObservationSizeV3E2E = 32;
+
+    /// <summary>端到端 t=0 启动阶段标识（跳过内置 FSM 预推进，RL 从发令第 0 tick 接管）。</summary>
+    public const string StartAtT0 = "t0";
+
     /// <summary>台沿安全护盾开始线性衰减的距离阈值（m）。</summary>
     public const double EdgeShieldSoftMargin = 0.17;
 
@@ -191,8 +197,8 @@ public static class ScoreBlockExhibition
         {
             clip(relForward),
             clip(relLeft),
-            clip(bx / side),
-            clip(by / side),
+            double.IsNaN(bx) ? 0.0 : clip(bx / side),
+            double.IsNaN(by) ? 0.0 : clip(by / side),
             Clamp(us.V / (us.Vehicle.MaxSpeed != 0 ? us.Vehicle.MaxSpeed : 1.5), -1.0, 1.0),
             Clamp(us.Omega / (us.Vehicle.MaxTurnRate != 0 ? us.Vehicle.MaxTurnRate : 4.0), -1.0, 1.0),
             usOnPlatform ? 1.0 : 0.0,
@@ -306,6 +312,46 @@ public static class ScoreBlockExhibition
             obs[25] = Clamp(-sin * pnx + cos * pny, -1.0, 1.0);
         }
 
+        return obs;
+    }
+
+    /// <summary>
+    /// v3_e2e 端到端观测（32 维，全量 clamp 到 [-1,1]）：
+    /// [0..25]  与 <see cref="BuildObservationV2"/> 逐位一致；
+    /// [26..27] 最近台上登台点相对车体坐标 / 平台边长；
+    /// [28..29] 平台中心相对车体坐标 / 平台边长；
+    /// [30]     四角完全在台标志（FullOn）；
+    /// [31]     车体俯仰角 Pitch / (π/2)。
+    /// </summary>
+    public static double[] BuildObservationV3E2E(MatchEngine engine, int targetIndex, Region platform,
+        double matchDuration, bool usOnPlatform, double timer)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(platform);
+
+        var base26 = BuildObservationV2(engine, targetIndex, platform, matchDuration, usOnPlatform, timer);
+        var obs = new double[ObservationSizeV3E2E];
+        Array.Copy(base26, obs, ObservationSizeV2);
+
+        var us = engine.Us;
+        var side = platform.MaxX - platform.MinX;
+        var cos = Math.Cos(us.Th);
+        var sin = Math.Sin(us.Th);
+
+        var (mx, my) = engine.Field.NearestPlatPoint(us.X, us.Y);
+        var mdx = mx - us.X;
+        var mdy = my - us.Y;
+        obs[26] = Clamp((cos * mdx + sin * mdy) / side, -1.0, 1.0);
+        obs[27] = Clamp((-sin * mdx + cos * mdy) / side, -1.0, 1.0);
+
+        var (cx, cy) = engine.Field.CenterWorld;
+        var cdx = cx - us.X;
+        var cdy = cy - us.Y;
+        obs[28] = Clamp((cos * cdx + sin * cdy) / side, -1.0, 1.0);
+        obs[29] = Clamp((-sin * cdx + cos * cdy) / side, -1.0, 1.0);
+
+        obs[30] = engine.PhysicsBackend.FullOn(us) ? 1.0 : 0.0;
+        obs[31] = Clamp(us.Pitch / (Math.PI / 2.0), -1.0, 1.0);
         return obs;
     }
 
@@ -481,6 +527,7 @@ public static class ScoreBlockExhibition
                     + $"Expected one of: {string.Join("|", ExhibitionFallbackControllers)}.",
                     nameof(fallbackController));
             }
+            IsE2E = false;
             EntryTick = initialHandoff.EntryTick;
             InitialTargetIndex = initialHandoff.TargetIndex;
             CurrentTargetIndex = initialHandoff.TargetIndex;
@@ -490,6 +537,42 @@ public static class ScoreBlockExhibition
             _latestSnapshot = initialHandoff.EntrySnapshot;
             Active = true;
         }
+
+        private ExhibitionSession(bool isE2E, int entryTick, int initialTargetIndex,
+            Snapshot initialSnapshot, string? fallbackController)
+        {
+            if (!IsValidExhibitionFallback(fallbackController))
+            {
+                throw new ArgumentException(
+                    $"Unsupported exhibition fallback controller '{fallbackController}'. "
+                    + $"Expected one of: {string.Join("|", ExhibitionFallbackControllers)}.",
+                    nameof(fallbackController));
+            }
+            IsE2E = isE2E;
+            EntryTick = entryTick;
+            InitialTargetIndex = initialTargetIndex;
+            CurrentTargetIndex = initialTargetIndex;
+            FallbackController = string.IsNullOrWhiteSpace(fallbackController)
+                ? VehicleControllers.BuiltIn
+                : fallbackController.Trim();
+            _latestSnapshot = initialSnapshot;
+            Active = true;
+        }
+
+        /// <summary>创建 t=0 端到端会话：跳过 FSM 预推进，RL 自行负责登台、回中、推块与掉台重登台。</summary>
+        public static ExhibitionSession CreateFromT0(MatchEngine engine, string? fallbackController = null)
+        {
+            ArgumentNullException.ThrowIfNull(engine);
+            var targetIndex = FindNearestOnStageBuffIndex(engine);
+            return new ExhibitionSession(
+                isE2E: true,
+                entryTick: (int)engine.TickIndex,
+                initialTargetIndex: targetIndex,
+                initialSnapshot: engine.CommitSnapshot(),
+                fallbackController: fallbackController);
+        }
+
+        public bool IsE2E { get; }
 
         public int EntryTick { get; }
 
@@ -541,7 +624,7 @@ public static class ScoreBlockExhibition
             var dt = engine.Scenario.Field.TickSeconds;
             if (Active)
             {
-                if (!engine.Field.OnPlatform(us.X, us.Y))
+                if (!IsE2E && !engine.Field.OnPlatform(us.X, us.Y))
                 {
                     Handback(engine, "drop", ManualReleaseMode.RecoverDrop);
                     return false;
@@ -567,11 +650,15 @@ public static class ScoreBlockExhibition
                     && engine.Field.OnPlatform(engine.Blocks[CurrentTargetIndex].X, engine.Blocks[CurrentTargetIndex].Y);
                 if (!targetValid)
                 {
+                    var hadValidTarget = CurrentTargetIndex >= 0;
                     var next = FindNearestOnStageBuffIndex(engine);
                     if (next >= 0)
                     {
                         CurrentTargetIndex = next;
-                        RetargetCount++;
+                        if (hadValidTarget)
+                        {
+                            RetargetCount++;
+                        }
                         engine.EmitExhibitionEvent(RoleNames.Us,
                             $"[exhibition] 目标增益块已出界 → 就地切换最近增益块 #{next + 1}",
                             data: new { targetIndex = next, retargets = RetargetCount });
@@ -595,10 +682,12 @@ public static class ScoreBlockExhibition
                 return false;
             }
 
-            var stableNow = engine.PhysicsBackend.FullOn(us)
-                && engine.Field.OnPlatform(us.X, us.Y)
-                && !engine.PhysicsBackend.IsFlipped(us)
-                && us.Fsm.State != FsmState.Incapacitated;
+            var stableNow = IsE2E
+                ? !engine.PhysicsBackend.IsFlipped(us) && us.Fsm.State != FsmState.Incapacitated
+                : engine.PhysicsBackend.FullOn(us)
+                    && engine.Field.OnPlatform(us.X, us.Y)
+                    && !engine.PhysicsBackend.IsFlipped(us)
+                    && us.Fsm.State != FsmState.Incapacitated;
             _stableOnStageTicks = stableNow ? _stableOnStageTicks + 1 : 0;
             if (_stableOnStageTicks >= RehandoffStableTicks)
             {
@@ -609,7 +698,9 @@ public static class ScoreBlockExhibition
                 _flipSeconds = 0.0;
                 _everSentRlAction = true;
                 engine.EmitExhibitionEvent(RoleNames.Us,
-                    $"[exhibition] 重登台稳定 → 二次交接 RL 锁定增益块 #{availableBuff + 1}",
+                    IsE2E
+                        ? $"[exhibition] 状态恢复 → 交回端到端 RL 锁定增益块 #{availableBuff + 1}"
+                        : $"[exhibition] 重登台稳定 → 二次交接 RL 锁定增益块 #{availableBuff + 1}",
                     data: new { targetIndex = availableBuff, rehands = RehandoffCount });
                 return true;
             }
@@ -635,12 +726,40 @@ public static class ScoreBlockExhibition
                     field.Platform, field.MatchDuration, usOnPlatform, timer),
                 RlObservationV2 = ScoreBlockExhibition.BuildObservationV2(engine, CurrentTargetIndex,
                     field.Platform, field.MatchDuration, usOnPlatform, timer),
+                RlObservationV3E2E = IsE2E
+                    ? ScoreBlockExhibition.BuildObservationV3E2E(engine, CurrentTargetIndex,
+                        field.Platform, field.MatchDuration, usOnPlatform, timer)
+                    : null,
             };
         }
 
         public string FormatStatus(MatchEngine engine)
         {
             ArgumentNullException.ThrowIfNull(engine);
+            if (IsE2E)
+            {
+                if (Active)
+                {
+                    if (!engine.PhysicsBackend.FullOn(engine.Us))
+                    {
+                        return $"端到端RL(t=0) 登台中 (切目标×{RetargetCount} 回切×{HandbackCount} 重交×{RehandoffCount})";
+                    }
+                    var e2eTarget = CurrentTargetIndex >= 0 && CurrentTargetIndex < engine.Blocks.Count
+                        ? engine.Blocks[CurrentTargetIndex].Name
+                        : "增益块";
+                    return $"端到端RL(t=0) 推块中 目标={e2eTarget}"
+                        + $" (切目标×{RetargetCount} 回切×{HandbackCount} 重交×{RehandoffCount})";
+                }
+                return LastHandbackReason switch
+                {
+                    "flip" => $"端到端RL(t=0) 已交回FSM·翻覆恢复中 (回切×{HandbackCount} 重交×{RehandoffCount})",
+                    "no_buff" => FallbackController != VehicleControllers.BuiltIn
+                        ? $"端到端RL(t=0) 已交回FSM({FallbackController})·增益块已清完 (切目标×{RetargetCount} 回切×{HandbackCount})"
+                        : $"端到端RL(t=0) 已交回FSM·增益块已清完 (切目标×{RetargetCount} 回切×{HandbackCount})",
+                    "restart" => $"端到端RL(t=0) 已交回FSM·重启恢复中 (回切×{HandbackCount} 重交×{RehandoffCount})",
+                    _ => $"端到端RL(t=0) 已交回FSM (回切×{HandbackCount} 重交×{RehandoffCount})",
+                };
+            }
             if (Active)
             {
                 var targetName = CurrentTargetIndex >= 0 && CurrentTargetIndex < engine.Blocks.Count

@@ -201,6 +201,57 @@ public class MatchRunnerExhibitionTests
     }
 
     [Fact]
+    public void ExhibitionRunner_StartAtT0_Injects32DimObsAndSupportsFallback()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var tempScript = Path.Combine(Path.GetTempPath(), $"rl-v3-e2e-probe-{Guid.NewGuid():N}.py");
+        var tempLog = Path.Combine(Path.GetTempPath(), $"rl-v3-e2e-probe-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tempScript, $$"""
+import json, sys
+for line in sys.stdin:
+    frame = json.loads(line)
+    req_id = frame.get("requestId")
+    if "rlObservationV3E2E" in frame:
+        obs32 = frame["rlObservationV3E2E"]
+        with open({{JsonSerializer.Serialize(tempLog)}}, "w", encoding="utf-8") as f:
+            json.dump({"len32": len(obs32),
+                       "prefix26_equal": obs32[:26] == frame.get("rlObservationV2")}, f)
+        out = {"v": -0.5, "w": 0.0, "actionSpace": "normalized_v2", "edgeShield": True}
+    else:
+        out = {"v": 0.0, "w": 0.0}
+    if req_id is not None:
+        out["requestId"] = req_id
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+""");
+            var scenario = MujocoScenario(seed: 10042, duration: 5.0);
+            var result = MatchRunner.Run(scenario, new MatchRunner.Options
+            {
+                StartAtT0 = true,
+                ExhibitionFallback = "aggressor",
+                ControllerUs = $"py -3.12 -X utf8 \"{tempScript}\"",
+                TimeoutMs = 3000,
+            });
+            Assert.NotNull(result.Exhibition);
+            Assert.True(result.Exhibition!.Handoff);
+            Assert.Equal(0, result.Exhibition.EntryTick);
+            Assert.Equal(0, result.UsFaults);
+            Assert.Equal(0, result.ThemFaults);
+            Assert.True(File.Exists(tempLog));
+            using var doc = JsonDocument.Parse(File.ReadAllText(tempLog));
+            Assert.Equal(32, doc.RootElement.GetProperty("len32").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("prefix26_equal").GetBoolean());
+        }
+        finally
+        {
+            if (File.Exists(tempScript)) File.Delete(tempScript);
+            if (File.Exists(tempLog)) File.Delete(tempLog);
+        }
+    }
+
+    [Fact]
     public void DefaultRunner_ReportsNoExhibitionMetadata()
     {
         var scenario = Samples.Scenario() with

@@ -486,6 +486,54 @@ public class ScoreBlockExhibitionTests
         Assert.DoesNotContain("攻势避减益块", engine.Us.Fsm.Action);
     }
 
+    [Fact]
+    public void ExhibitionSession_CreateFromT0_StaysActiveOffStageAndHandsBackOnNoBuff()
+    {
+        using var engine = MatchEngineHost.Create(Samples.Scenario());
+        engine.Arm();
+        // Start in the aisle off-stage.
+        engine.Us.X = 0.95;
+        engine.Us.Y = 0.30;
+        engine.Us.Th = -Math.PI / 2.0;
+        foreach (var b in engine.Blocks)
+        {
+            b.Out = b.Kind != BlockKind.Buff;
+        }
+        var buffIndices = engine.Blocks
+            .Select((b, i) => (b, i))
+            .Where(x => x.b.Kind == BlockKind.Buff)
+            .Select(x => x.i)
+            .ToList();
+        Assert.True(buffIndices.Count >= 2);
+
+        var session = ScoreBlockExhibition.ExhibitionSession.CreateFromT0(engine, VehicleControllers.Aggressor);
+        Assert.True(session.IsE2E);
+        Assert.True(session.Active);
+        Assert.Equal(0, session.EntryTick);
+        Assert.Contains("端到端RL(t=0) 登台中", session.FormatStatus(engine));
+
+        // Must stay active while off-stage (no drop handback).
+        Assert.True(session.PrepareTick(engine));
+        Assert.Equal(0, session.HandbackCount);
+        var obs = session.BuildObservation(engine);
+        Assert.NotNull(obs.RlObservationV3E2E);
+        Assert.Equal(32, obs.RlObservationV3E2E!.Length);
+        Assert.All(obs.RlObservationV3E2E, v => Assert.True(double.IsFinite(v)));
+        engine.Tick(RobotAction.Zero, null);
+
+        // Scoring first buff retargets cleanly; clearing final buff hands back to aggressor.
+        engine.Blocks[session.CurrentTargetIndex].Out = true;
+        Assert.True(session.PrepareTick(engine));
+        Assert.Equal(1, session.RetargetCount);
+        foreach (var idx in buffIndices)
+        {
+            engine.Blocks[idx].Out = true;
+        }
+        Assert.False(session.PrepareTick(engine));
+        Assert.Equal("no_buff", session.LastHandbackReason);
+        Assert.Contains("端到端RL(t=0) 已交回FSM(aggressor)·增益块已清完", session.FormatStatus(engine));
+    }
+
     /// <summary>跑一次 rl-env reset, 返回其 obs/entry_tick/target_name（Console 重定向口径同 RlEnvCommandTests）。</summary>
     private static (double[] Obs, int EntryTick, string TargetName) RunRlEnvReset(int seed)
     {

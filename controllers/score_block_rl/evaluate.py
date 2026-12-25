@@ -44,7 +44,7 @@ from pathlib import Path
 
 from stable_baselines3 import PPO
 
-from gym_env import DR_MODES, MAX_POLICY_TICKS, OBSERVATION_DIMS, REWARD_VARIANTS, ScoreBlockEnv, resolve_dotnet_executable
+from gym_env import DR_MODES, MAX_POLICY_TICKS, OBSERVATION_DIMS, REWARD_VARIANTS, START_PHASES, ScoreBlockEnv, resolve_dotnet_executable
 from splits import (
     DEVELOPMENT_V4,
     FINAL_HOLDOUT_V4,
@@ -115,6 +115,10 @@ def result_metrics(seed: int, info: dict, total_reward: float) -> dict:
         "us_debuff_pushes": info.get("us_debuff_pushes", 0),
         "them_drops": info.get("them_drops", 0),
         "edge_shield_triggers": info.get("edge_shield_triggers", 0),
+        "mounted_ever": bool(info.get("mounted_ever", False)),
+        "mount_tick": int(info.get("mount_tick", -1)),
+        "center_reached": bool(info.get("center_reached", False)),
+        "remount_count": int(info.get("remount_count", 0)),
         "opponent_controller": info.get("opponent_controller", "builtin"),
         "controller_faults": info.get("faults", 0),
         "final_score_us": info.get("score_us", 0),
@@ -168,6 +172,9 @@ def summarize(rows: list[dict]) -> dict:
         "total_us_debuff_pushes": sum(row.get("us_debuff_pushes", 0) for row in rows),
         "total_them_drops": sum(row.get("them_drops", 0) for row in rows),
         "total_edge_shield_triggers": sum(row.get("edge_shield_triggers", 0) for row in rows),
+        "mounted_episodes": sum(bool(row.get("mounted_ever", False)) for row in rows),
+        "center_reached_episodes": sum(bool(row.get("center_reached", False)) for row in rows),
+        "total_remounts": sum(int(row.get("remount_count", 0)) for row in rows),
         "total_controller_faults": sum(row["controller_faults"] for row in rows),
         "final_score_us_sum": sum(row["final_score_us"] for row in rows),
         "final_score_them_sum": sum(row["final_score_them"] for row in rows),
@@ -477,6 +484,7 @@ def main() -> None:
     parser.add_argument("--them-pack", default=None)
     parser.add_argument("--dr", default="off", choices=list(DR_MODES))
     parser.add_argument("--dr-buckets", type=int, default=0)
+    parser.add_argument("--start-phase", default="score_block", choices=list(START_PHASES))
     parser.add_argument("--reward", default="v4", choices=list(REWARD_VARIANTS))
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
@@ -582,7 +590,8 @@ def main() -> None:
                        obs_profile=args.obs_profile, edge_shield=args.edge_shield,
                        opponent_pool=args.opponent_pool, us_pack=args.us_pack,
                        them_pack=args.them_pack,
-                       dr=args.dr, dr_buckets=args.dr_buckets) as env:
+                       dr=args.dr, dr_buckets=args.dr_buckets,
+                       start_phase=args.start_phase) as env:
         # The built-in FSM path never consumes the policy, so one baseline run
         # per seed is valid evidence for every model in this sweep.
         fsm_rows = [run_episode(env, seed, None, use_fsm_baseline=True)
@@ -643,6 +652,7 @@ def main() -> None:
         "them_pack": args.them_pack,
         "dr": args.dr,
         "dr_buckets": args.dr_buckets,
+        "start_phase": args.start_phase,
         "reward": args.reward,
         "cli_dll": str(cli_dll),
         "cli_dll_sha256": sha256_file(cli_dll),

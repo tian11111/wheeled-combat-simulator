@@ -561,6 +561,107 @@ for line in sys.stdin:
         }
     }
 
+    [Fact]
+    public void BuildObservationV3E2E_ExtendsV2AndGuardsMissingTargetNaN()
+    {
+        var scenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        using var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        engine.Us.X = 0.95;
+        engine.Us.Y = 0.30;
+        engine.Us.Th = -Math.PI / 2.0;
+        engine.Us.Pitch = 0.25;
+
+        var buffIdx = engine.Blocks.ToList().FindIndex(b => b.Kind == BlockKind.Buff);
+        var platform = scenario.Field.Platform;
+        var obs26 = ScoreBlockExhibition.BuildObservationV2(engine, buffIdx, platform, scenario.Field.MatchDuration, false, 120.0);
+        var obs32 = ScoreBlockExhibition.BuildObservationV3E2E(engine, buffIdx, platform, scenario.Field.MatchDuration, false, 120.0);
+
+        Assert.Equal(32, obs32.Length);
+        Assert.All(obs32, v => Assert.True(double.IsFinite(v) && v is >= -1.0 and <= 1.0));
+        for (var i = 0; i < 26; i++)
+        {
+            Assert.Equal(obs26[i], obs32[i], 12);
+        }
+        // Nearest mount point (0.95, 0.70) is behind robot facing -Y -> negative forward in body frame.
+        Assert.True(obs32[26] < -0.15);
+        Assert.Equal(0.0, obs32[27], 6);
+        // Platform center (1.90, 1.90) is behind and to the left (world +X when facing -Y) -> negative forward, positive left.
+        Assert.True(obs32[28] < -0.5);
+        Assert.True(obs32[29] > 0.3);
+        Assert.Equal(0.0, obs32[30], 9);
+        Assert.Equal(0.25 / (Math.PI / 2.0), obs32[31], 6);
+
+        // targetIndex == -1 must emit finite 0.0 (no NaN)
+        var obsNoTarget = ScoreBlockExhibition.BuildObservationV3E2E(engine, -1, platform, scenario.Field.MatchDuration, false, 120.0);
+        Assert.All(obsNoTarget, v => Assert.True(double.IsFinite(v) && v is >= -1.0 and <= 1.0));
+        Assert.Equal(0.0, obsNoTarget[2], 9);
+        Assert.Equal(0.0, obsNoTarget[3], 9);
+    }
+
+    [Fact]
+    public void ApplyEdgeSafetyShield_IsNoOpInAisleAndDuringInwardClimb()
+    {
+        var v2Scenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var legacyScenario = LoadScenario("wushu-ring-2026.json") with { Vehicles = v2Scenario.Vehicles };
+        using var engine = MatchEngineHost.Create(legacyScenario);
+        engine.Arm();
+        var maxSpeed = engine.Us.Vehicle.MaxSpeed;
+
+        // In the aisle (off-stage, WasOn=false): shield must never alter reverse or forward actions.
+        engine.Us.WasOn = false;
+        engine.Us.X = 0.95;
+        engine.Us.Y = 0.30;
+        engine.Us.Th = -Math.PI / 2.0;
+        Assert.Equal((-maxSpeed, 0.4), ScoreBlockExhibition.ApplyEdgeSafetyShield(engine, -maxSpeed, 0.4));
+        Assert.Equal((maxSpeed, -0.4), ScoreBlockExhibition.ApplyEdgeSafetyShield(engine, maxSpeed, -0.4));
+
+        // Climbing just inside south edge (WasOn=true, y=0.73): reversing inward (facing -Y) passes unattenuated.
+        engine.Us.WasOn = true;
+        engine.Us.Y = 0.73;
+        Assert.Equal((-maxSpeed, 0.0), ScoreBlockExhibition.ApplyEdgeSafetyShield(engine, -maxSpeed, 0.0));
+        // Driving forward off south edge (facing -Y) IS intercepted.
+        var (blockedV, _) = ScoreBlockExhibition.ApplyEdgeSafetyShield(engine, maxSpeed, 0.0);
+        Assert.Equal(-ScoreBlockExhibition.EdgeShieldRetreatFraction * maxSpeed, blockedV, 6);
+    }
+
+    [Fact]
+    public void RlEnv_V3E2ET0Mode_StartsAtZeroAndIsDeterministicWithRandomSpawn()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var scenarioPath = ScenarioPath("wushu-ring-2026-mujoco-v2.json");
+        var lines = RunRlEnv(
+            [
+                "--scenario", scenarioPath,
+                "--obs-profile", "v3_e2e",
+                "--start-phase", "t0",
+                "--reward", "e2e-v1",
+                "--edge-shield",
+                "--random-start-prob", "0.5",
+                "--opponent-pool", "builtin,aggressor,rusher,guardian",
+            ],
+            "{\"op\":\"reset\",\"seed\":42}\n" +
+            "{\"op\":\"step\",\"v\":-0.8,\"w\":0.0}\n" +
+            "{\"op\":\"reset\",\"seed\":42}\n" +
+            "{\"op\":\"close\"}\n");
+
+        using var r1 = JsonDocument.Parse(lines[0]);
+        using var s1 = JsonDocument.Parse(lines[1]);
+        using var r2 = JsonDocument.Parse(lines[2]);
+
+        Assert.Equal(32, r1.RootElement.GetProperty("obs").GetArrayLength());
+        Assert.Equal(0, r1.RootElement.GetProperty("info").GetProperty("entry_tick").GetInt32());
+        Assert.Equal("e2e_t0", r1.RootElement.GetProperty("info").GetProperty("phase").GetString());
+        Assert.Equal("t0", r1.RootElement.GetProperty("info").GetProperty("start_phase").GetString());
+        Assert.Equal(32, s1.RootElement.GetProperty("obs").GetArrayLength());
+        Assert.True(s1.RootElement.GetProperty("info").TryGetProperty("mounted_ever", out _));
+        Assert.True(s1.RootElement.GetProperty("info").TryGetProperty("center_reached", out _));
+        Assert.True(s1.RootElement.GetProperty("info").TryGetProperty("remount_count", out _));
+        Assert.Equal(r1.RootElement.GetProperty("obs").GetRawText(), r2.RootElement.GetProperty("obs").GetRawText());
+        Assert.All(s1.RootElement.GetProperty("obs").EnumerateArray(),
+            e => Assert.True(double.IsFinite(e.GetDouble()) && e.GetDouble() is >= -1.0 and <= 1.0));
+    }
+
     private static string[] RunRlEnv(string[] args, string stdinText)
     {
         var originalIn = Console.In;

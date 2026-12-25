@@ -18,9 +18,11 @@ MAX_POLICY_TICKS = 2400
 
 
 #: Supported observation profiles and their exact flattened lengths.
-OBSERVATION_DIMS = {"v1": 11, "v2": 26}
+OBSERVATION_DIMS = {"v1": 11, "v2": 26, "v3_e2e": 32}
 #: Supported reward variants.
-REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1")
+REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1")
+#: Supported episode start phases.
+START_PHASES = ("score_block", "t0")
 #: Supported domain-randomization modes for rl-env.
 DR_MODES = ("off", "mild", "heavy", "mixed")
 
@@ -73,7 +75,8 @@ class ScoreBlockEnv(gym.Env):
                  reward: str = "v4", obs_profile: str = "v1",
                  edge_shield: bool = False, opponent_pool: Optional[str] = None,
                  us_pack: Optional[str] = None, them_pack: Optional[str] = None,
-                 dr: str = "off", dr_buckets: int = 0):
+                 dr: str = "off", dr_buckets: int = 0,
+                 start_phase: str = "score_block", random_start_prob: float = 0.0):
         super().__init__()
         if seed_pool is not None and not seed_pool:
             raise ValueError("seed_pool must contain at least one seed")
@@ -106,6 +109,12 @@ class ScoreBlockEnv(gym.Env):
         self._dr_buckets = int(dr_buckets)
         if self._dr_buckets < 0:
             raise ValueError("dr_buckets must be non-negative")
+        self._start_phase = str(start_phase)
+        if self._start_phase not in START_PHASES:
+            raise ValueError(f"unknown start_phase: {self._start_phase!r}")
+        self._random_start_prob = float(random_start_prob)
+        if not (0.0 <= self._random_start_prob <= 1.0):
+            raise ValueError("random_start_prob must be in [0.0, 1.0]")
         self.action_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
         self.observation_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(self._obs_dim,), dtype=np.float32)
         self._reward = str(reward)
@@ -118,6 +127,10 @@ class ScoreBlockEnv(gym.Env):
             cmd += ["--reward", self._reward]
         if self._obs_profile != "v1":
             cmd += ["--obs-profile", self._obs_profile]
+        if self._start_phase != "score_block":
+            cmd += ["--start-phase", self._start_phase]
+        if self._random_start_prob > 0.0:
+            cmd += ["--random-start-prob", str(self._random_start_prob)]
         if self._edge_shield:
             cmd.append("--edge-shield")
         if self._opponent_pool:
@@ -214,8 +227,8 @@ class ScoreBlockEnv(gym.Env):
         if action_array.shape != (2,) or not np.isfinite(action_array).all():
             raise ValueError("action must contain two finite values")
         v = float(np.clip(action_array[0], -1.0, 1.0))
-        if self._obs_profile == "v2":
-            # v2 sends normalized [-1, 1] commands; C# scales by vehicle MaxSpeed / TurnRate.
+        if self._obs_profile in ("v2", "v3_e2e"):
+            # v2 / v3_e2e send normalized [-1, 1] commands; C# scales by vehicle MaxSpeed / TurnRate.
             w = float(np.clip(action_array[1], -1.0, 1.0))
         else:
             w = float(np.clip(action_array[1], -1.0, 1.0)) * 2.0

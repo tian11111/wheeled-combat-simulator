@@ -47,7 +47,7 @@ public static class DesktopFastReplay
         {
             return new(false, "实车复盘面板已打开，请先关闭复盘再推演回放");
         }
-        if (controllers.Exhibition || (settings.UsController?.IsExhibition ?? false))
+        if (controllers.Exhibition || (settings.UsController?.IsRlManaged ?? false))
         {
             return new(false, "SCORE_BLOCK RL 展演按契约不可录制确定性回放；请改用内置档或外部全赛程（Manual）");
         }
@@ -75,7 +75,7 @@ public static class DesktopFastReplay
     {
         ArgumentNullException.ThrowIfNull(scenario);
         ArgumentNullException.ThrowIfNull(controllers);
-        if (controllers.Exhibition || controllers.Us.IsExhibition || controllers.Them.IsExhibition)
+        if (controllers.Exhibition || controllers.Us.IsRlManaged || controllers.Them.IsRlManaged)
         {
             throw new InvalidOperationException("SCORE_BLOCK RL 展演不可运行确定性推演回放。");
         }

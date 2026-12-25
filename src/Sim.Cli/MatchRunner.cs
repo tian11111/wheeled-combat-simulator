@@ -126,6 +126,9 @@ internal static class MatchRunner
         /// </summary>
         public bool StartAtScoreBlock { get; init; }
 
+        /// <summary>t=0 端到端 RL 模式：跳过预推进，第 0 tick 即交由外部 RL 自主登台/回中/推块。</summary>
+        public bool StartAtT0 { get; init; }
+
         /// <summary>展演清块后交回我方的内置接管风格（null/builtin = 原样默认）。</summary>
         public string? ExhibitionFallback { get; init; }
 
@@ -161,10 +164,21 @@ internal static class MatchRunner
 
             engine.Arm();
 
-            // SCORE_BLOCK 展演: 我方先由内置 FSM 预推进到入口(对手始终内置 FSM),
-            // 交接后委托共享 ExhibitionSession 闭环驱动（就地切块 / 异常交回 FSM / 重登台重交接）。
+            // SCORE_BLOCK 展演 / t=0 端到端: 委托共享 ExhibitionSession 闭环驱动
+            //（t=0 跳过预推进，由 RL 自主登台、回中、推块与掉台重登台）。
             var exhibitionSession = default(ScoreBlockExhibition.ExhibitionSession?);
-            if (options.StartAtScoreBlock)
+            if (options.StartAtT0)
+            {
+                exhibitionSession = ScoreBlockExhibition.ExhibitionSession.CreateFromT0(engine, options.ExhibitionFallback);
+                if (options.Events)
+                {
+                    var targetLabel = exhibitionSession.InitialTargetIndex >= 0
+                        ? engine.Blocks[exhibitionSession.InitialTargetIndex].Name
+                        : "-";
+                    Console.WriteLine($"[handoff] tick=0 target={targetLabel} state=E2E_T0 prerollTicks=0");
+                }
+            }
+            else if (options.StartAtScoreBlock)
             {
                 var preroll = ScoreBlockExhibition.ArmAndPreroll(engine);
                 if (!preroll.HasTarget)
@@ -253,7 +267,9 @@ internal static class MatchRunner
                         null,
                         exhibitionSession.EntryTick,
                         exhibitionSession.InitialTargetIndex,
-                        engine.Blocks[exhibitionSession.InitialTargetIndex].Name,
+                        exhibitionSession.InitialTargetIndex >= 0
+                            ? engine.Blocks[exhibitionSession.InitialTargetIndex].Name
+                            : null,
                         exhibitionSession.RetargetCount,
                         exhibitionSession.HandbackCount,
                         exhibitionSession.RehandoffCount)

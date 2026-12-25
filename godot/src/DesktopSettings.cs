@@ -28,8 +28,11 @@ public static class ControllerModes
     /// <summary>通用外部全赛程控制器 (Manual 模式, legacy/mujoco 及我方/对手对称可用)。</summary>
     public const string External = "external";
 
-    /// <summary>我方专属 MuJoCo SCORE_BLOCK RL 展演交接模式 (预推进到 SCORE_BLOCK 后注入 11 维观测)。</summary>
+    /// <summary>我方专属 MuJoCo SCORE_BLOCK RL 展演交接模式 (预推进到 SCORE_BLOCK 后注入 11/26 维观测)。</summary>
     public const string ExternalExhibition = "external_exhibition";
+
+    /// <summary>我方专属 MuJoCo t=0 端到端 RL 模式 (跳过预推进，发令即接管登台/回中/推块/重登台)。</summary>
+    public const string ExternalE2E = "external_e2e";
 
     /// <summary>属于场景内置非默认控制器档位（写入 vehicles[].controller，不启动子进程）。</summary>
     public static bool IsScenarioBuiltIn(string? mode)
@@ -87,10 +90,17 @@ public sealed record ControllerProfile
     public string? FallbackController { get; init; }
 
     public bool IsExternal => string.Equals(Mode, ControllerModes.External, StringComparison.Ordinal)
-        || string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
+        || string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal)
+        || string.Equals(Mode, ControllerModes.ExternalE2E, StringComparison.Ordinal);
 
     /// <summary>我方 MuJoCo SCORE_BLOCK RL 展演模式（仍需外部命令与超时配置）。</summary>
     public bool IsExhibition => string.Equals(Mode, ControllerModes.ExternalExhibition, StringComparison.Ordinal);
+
+    /// <summary>我方 MuJoCo t=0 端到端 RL 模式（跳过 FSM 预推进，全程由外部策略控制）。</summary>
+    public bool IsE2E => string.Equals(Mode, ControllerModes.ExternalE2E, StringComparison.Ordinal);
+
+    /// <summary>由共享 ExhibitionSession 托管的 RL 模式（SCORE_BLOCK 展演或 t=0 端到端）。</summary>
+    public bool IsRlManaged => IsExhibition || IsE2E;
 
     /// <summary>MBri 移植内置控制器档 (不需要命令/超时, 不启动子进程)。</summary>
     public bool IsMbri => string.Equals(Mode, ControllerModes.Mbri, StringComparison.Ordinal);
@@ -452,13 +462,17 @@ public sealed record DesktopSettings
             }
             if (profile.Mode is not (ControllerModes.BuiltIn or ControllerModes.Mbri
                 or ControllerModes.Aggressor or ControllerModes.Rusher or ControllerModes.Guardian
-                or ControllerModes.External or ControllerModes.ExternalExhibition))
+                or ControllerModes.External or ControllerModes.ExternalExhibition or ControllerModes.ExternalE2E))
             {
-                yield return $"settings: {name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'.";
+                yield return $"settings: {name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external', 'external_exhibition' or 'external_e2e'.";
             }
             if (name == "themController" && profile.IsExhibition)
             {
                 yield return "settings: themController.mode 'external_exhibition' is only supported for usController.";
+            }
+            if (name == "themController" && profile.IsE2E)
+            {
+                yield return "settings: themController.mode 'external_e2e' is only supported for usController.";
             }
             if (profile.IsExternal && string.IsNullOrWhiteSpace(profile.Command))
             {

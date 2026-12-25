@@ -988,7 +988,8 @@ public partial class SettingsPanel : Control
                 ("陪练·极速清块", ControllerModes.Rusher),
                 ("陪练·稳健守台", ControllerModes.Guardian),
                 ("外部全赛程（Manual）", ControllerModes.External),
-                ("外部 RL 展演（SCORE_BLOCK）", ControllerModes.ExternalExhibition))
+                ("外部 RL 展演（SCORE_BLOCK）", ControllerModes.ExternalExhibition),
+                ("外部 RL 端到端（t=0 全程）", ControllerModes.ExternalE2E))
             : MakeOption(
                 ("内置 FSM", ControllerModes.BuiltIn),
                 ("内置 MBri", ControllerModes.Mbri),
@@ -1104,12 +1105,12 @@ public partial class SettingsPanel : Control
             return;
         }
         var modeId = GetSelectedId(_usMode, ControllerModes.BuiltIn);
-        _usCommand.PlaceholderText = modeId == ControllerModes.ExternalExhibition
+        _usCommand.PlaceholderText = modeId is ControllerModes.ExternalExhibition or ControllerModes.ExternalE2E
             ? SettingsText.ControllerCommandPlaceholderExhibition
             : SettingsText.ControllerCommandPlaceholderUs;
         if (_usFallbackRow is not null)
         {
-            _usFallbackRow.Visible = modeId == ControllerModes.ExternalExhibition;
+            _usFallbackRow.Visible = modeId is ControllerModes.ExternalExhibition or ControllerModes.ExternalE2E;
         }
     }
 
@@ -1119,7 +1120,7 @@ public partial class SettingsPanel : Control
         // 内置档 (FSM/MBri) 无子进程可预检: 直接给出说明, 不启动空命令。
         // 档位取义按 id (批4 R4.5), 下标只表示 UI 顺序。
         var modeId = GetSelectedId(mode, ControllerModes.BuiltIn);
-        if (modeId is not (ControllerModes.External or ControllerModes.ExternalExhibition))
+        if (modeId is not (ControllerModes.External or ControllerModes.ExternalExhibition or ControllerModes.ExternalE2E))
         {
             var label = role == RoleNames.Us ? _usPreflightResult : _themPreflightResult;
             if (label is not null)

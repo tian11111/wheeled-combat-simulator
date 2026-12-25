@@ -173,6 +173,8 @@ public static class SettingsValidationMessages
                 return "随机种子必须在 0–4096 之间。";
             case "themController.mode 'external_exhibition' is only supported for usController.":
                 return "SCORE_BLOCK RL 展演（external_exhibition）仅支持我方控制器。";
+            case "themController.mode 'external_e2e' is only supported for usController.":
+                return "端到端 RL（external_e2e）仅支持我方控制器。";
             case "domainRandomizationPreset must be 'off', 'mild' or 'heavy'.":
                 return "领域随机化（DR）档位不受支持：只能为 off（关闭）、mild（轻度）或 heavy（严酷）。";
         }
@@ -216,11 +218,12 @@ public static class SettingsValidationMessages
             {
                 return $"缺少控制器设置（{name}）。";
             }
-            if (body == $"{name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'."
+            if (body == $"{name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external', 'external_exhibition' or 'external_e2e'."
+                || body == $"{name}.mode must be 'builtin', 'mbri', 'aggressor', 'rusher', 'guardian', 'external' or 'external_exhibition'."
                 || body == $"{name}.mode must be 'builtin', 'mbri', 'external' or 'external_exhibition'."
                 || body == $"{name}.mode must be 'builtin', 'mbri' or 'external'.")
             {
-                return $"{role}控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition。";
+                return $"{role}控制器来源不受支持：只能为 builtin / mbri / aggressor / rusher / guardian / external / external_exhibition / external_e2e。";
             }
             if (body == $"{name}.command is required for an external controller.")
             {
