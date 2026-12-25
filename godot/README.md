@@ -256,7 +256,10 @@ seed/模式/场景/pid 便于分辨。注意自定义用户参数（`--scenario-
 | `--replay-tick <n>` | 加载回放后跳到第 n tick |
 | `--auto-arm` | 启动即发令（演示/截图用） |
 | `--auto-editor` | 启动即进入布局编辑模式（视觉 QA 截图用） |
-| `--auto-review [path]` | 启动即打开实车复盘面板，可选加载记录并配合 `--auto-review-step <n>` / `--auto-review-tab <0|1>`（视觉 QA 截图用） |
+| `--auto-rig-workbench [rig\|collision]` | 启动即进入 3D 传感器装配 / 碰撞体微调工作台（视觉 QA 截图用；省略模式默认 `rig`，也接受 `pack`） |
+| `--auto-rig-role <us\|them>` | 与 `--auto-rig-workbench` 配合指定初始编辑角色（默认 `us`） |
+| `--debug-overlay` | 启动即开启 `F3` 3D 碰撞线框 / 传感器 / 5DoF 相机视锥调试叠加层与通道数值表 |
+| `--auto-review [path]` | 启动即打开实车复盘面板，可选加载记录并配合 `--auto-review-step <n>` / `--auto-review-tab <0\|1>`（视觉 QA 截图用） |
 | `--edit-smoke` | 无人值守编辑器冒烟: 注入真实键盘/鼠标输入 + 拾取/拖动/撤销重做/恢复官方/应用全流程断言 (含能量块/双方小车的实体点选拖动、低视角实体命中、小车拖动只改出生位姿), 并顺带跑一次"应用后布局"的逐位 parity 校验; 全部通过退出码 0 |
 | `--camera-smoke` | 无人值守镜头冒烟: 经真实输入管线注入滚轮/左键拖动/动作键, 断言概览取景、缩放限幅、俯视 -90° 姿态与全场地覆盖、抓取语义平移、跟随缩放、编辑器指针所有权, 并校验概览取景占 16:9 视口约 45–65%×45–75% (PRD R1); 全部通过退出码 0 |
 | `--settings-smoke` | 无人值守构建并打开设置页；配合 `--capture <png>` 保存真实渲染器截图；`--settings-tab <页>` 无交互切页 (稳定页名 display/simulation/controller/vehicle/vision/blocks/match、TabContainer 中文标题全等如 `比赛/场景`, 或下标 0-6; 未知页打错误行并停留在当前页) |

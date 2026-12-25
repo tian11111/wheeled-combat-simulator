@@ -274,9 +274,11 @@ public partial class Main : Node
         }
 
         var settingsSmoke = Array.IndexOf(userArgs, "--settings-smoke") >= 0;
+        var rigWorkbenchMode = Array.IndexOf(userArgs, "--auto-rig-workbench") >= 0;
         var smokeMode = Array.IndexOf(userArgs, "--camera-smoke") >= 0
             || Array.IndexOf(userArgs, "--edit-smoke") >= 0
-            || settingsSmoke;
+            || settingsSmoke
+            || rigWorkbenchMode;
         if (_session.Mode == SessionMode.Live && !smokeMode)
         {
             StartLiveDriverIfConfigured(scenario);
@@ -416,6 +418,24 @@ public partial class Main : Node
             }
             GD.Print("[settings-smoke] 设置面板已打开; 使用 --capture <png> 可保存真实渲染截图");
             return;
+        }
+
+        var rigWorkbenchIdx = Array.IndexOf(userArgs, "--auto-rig-workbench");
+        if (rigWorkbenchIdx >= 0)
+        {
+            var modeArg = rigWorkbenchIdx + 1 < userArgs.Length
+                && !userArgs[rigWorkbenchIdx + 1].StartsWith("--", StringComparison.Ordinal)
+                ? userArgs[rigWorkbenchIdx + 1].Trim()
+                : "rig";
+            var startCollision = string.Equals(modeArg, "collision", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(modeArg, "pack", StringComparison.OrdinalIgnoreCase);
+            var roleIdx = Array.IndexOf(userArgs, "--auto-rig-role");
+            var roleArg = roleIdx >= 0 && roleIdx + 1 < userArgs.Length
+                && RoleNames.IsKnownRole(userArgs[roleIdx + 1].Trim())
+                ? userArgs[roleIdx + 1].Trim()
+                : RoleNames.Us;
+            OpenRigWorkbenchForRole(roleArg, startCollision);
+            GD.Print($"[shell] --auto-rig-workbench: 已打开 3D 工作台 (role={roleArg}, mode={(startCollision ? "collision" : "rig")})");
         }
 
         if (Array.IndexOf(userArgs, "--edit-smoke") >= 0)

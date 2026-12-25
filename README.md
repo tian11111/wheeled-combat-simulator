@@ -3,7 +3,7 @@
 可维护、可复现、可替换控制器的桌面仿真：**.NET 8 确定性内核** + **Godot 4 .NET 3D 桌面壳** +
 **Python 策略桥**，共享同一套比赛状态协议与规则。
 
-![WushuRingSim 桌面端实况——深色精密赛控台（顶中赛况条 / 双车遥测 / 按钮化操作台 / 可折叠事件流）](docs/images/desktop-lobby.png)
+![WushuRingSim 桌面端实况——深色精密赛控台（顶中赛况条 / 双车遥测 / 全按钮操作台 / 3D 碰撞包 / 可折叠事件流）](docs/images/desktop-lobby.png)
 
 ## 快速开始
 
@@ -81,13 +81,17 @@ godot --path godot -- --scenario-path scenarios/wushu-ring-2026.json      # 加�
   - **碰撞体微调（`vehicle-pack-v1`）**：对凸块 STL 做平移/旋转/缩放、四轮左右对称联动与车底配重微调，带实时最低离地间隙三级校验与 64 步撤销/重做；保存或应用时烘焙二进制 STL 并重算 `footprint2d` 到独立目录（不覆盖内置参考包）。
 - **多车型 3D 物理碰撞包（`vehicle-pack-v1`）与 `F3` 调试**：`F10` 支持分角色选择内置默认参考包（`v2-real` / `wedge-low` / `scoop-wide`）或本地自定义目录，以及观测隔离、5DoF 相机预设与 DR 档位；`F3` 调试叠加层同步绘制双方碰撞凸块锐边线框、四轮轮廓、5DoF 相机视锥与实时传感器读数表。
 
-| 系统设置（左侧分组导航） | 布局编辑器（单行顶栏 + 底部工具胶囊） |
+| 3D 传感器装配工作台（`vehicle-rig-v1`） | 3D 碰撞体微调工作台（`vehicle-pack-v1`） |
 | :---: | :---: |
-| ![桌面控制台系统设置](docs/images/desktop-settings.png) | ![桌面布局编辑模式](docs/images/desktop-editor.png) |
+| ![3D 传感器装配工作台](docs/images/desktop-rig-workbench.png) | ![3D 碰撞体微调工作台](docs/images/desktop-collision-workbench.png) |
 
-| 实车记录复盘（独立抽屉 + 顶部模式条，合成位姿示例） |
-| :---: |
-| ![桌面实车记录复盘](docs/images/desktop-real-review.png) |
+| F3 调试叠加层（碰撞线框 / 5DoF 相机视锥 / 读数表） | 系统设置（左侧分组导航 / 感知预设） |
+| :---: | :---: |
+| ![F3 调试叠加层与传感器数值表](docs/images/desktop-debug-f3.png) | ![桌面控制台系统设置](docs/images/desktop-settings.png) |
+
+| 布局编辑器（单行顶栏 + 底部工具胶囊） | 实车记录复盘（3D 轨迹投影 + 同步波形） |
+| :---: | :---: |
+| ![桌面布局编辑模式](docs/images/desktop-editor.png) | ![桌面实车记录复盘](docs/images/desktop-real-review.png) |
 
 详见 `godot/README.md`。
 
