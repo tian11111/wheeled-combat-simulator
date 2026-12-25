@@ -1559,7 +1559,7 @@ public partial class HudPanel : Control
     private static readonly (string Key, string Name)[] BreakdownOrder =
     [
         ("drop", "掉台"), ("clock", "读秒"), ("block_buff", "推增益"),
-        ("block_debuff", "推减益"), ("restart", "重启"), ("penalty", "判罚"), ("inactivity", "消极"),
+        ("block_debuff", "对方减益"), ("restart", "重启"), ("penalty", "判罚"), ("inactivity", "消极"),
     ];
 
     /// <summary>Per-source score subtotals in 评分表 order, zero entries omitted.</summary>

@@ -118,6 +118,28 @@ internal readonly record struct WheelContactOptions
     /// <summary>v2 / 碰撞包默认轮 geom 接触 solref timeconst(s)（满足 ≥ 2×MjcTimestep = 0.004）。</summary>
     internal const double DefaultV2WheelSolrefTimeconst = 0.005;
 
+    /// <summary>
+    /// v2 / 碰撞包「车轮 × 对手车体/车轮」接触滑动摩擦上限（2026-12-25 防卡缝弹飞）：
+    /// 外露橡胶轮滑入对手碰撞包多凸块接缝时，高摩擦(0.9)会爬墙锁死并放大 EPA 法向反转弹射；
+    /// 运行时仅压低跨车轮接触，不动轮-地抓地力或轮-围栏接触。
+    /// </summary>
+    internal const double DefaultV2WheelOpponentSlide = 0.20;
+
+    /// <summary>v2 / 碰撞包「车轮 × 对手」接触 solref timeconst(s) 下限（柔和化夹挤脉冲）。</summary>
+    internal const double DefaultV2WheelOpponentSolrefTimeconst = 0.020;
+
+    /// <summary>v2 / 碰撞包「车轮 × 对手」接触 solref dampratio 下限（过阻尼抑制回弹弹飞）。</summary>
+    internal const double DefaultV2WheelOpponentSolrefDampRatio = 1.5;
+
+    /// <summary>v2 / 碰撞包「车身/铲 × 对手车身/铲」非轮接触摩擦上限（金属/亚克力碰撞近似）。</summary>
+    internal const double DefaultV2BodyOpponentMaxSlide = 0.30;
+
+    /// <summary>v2 / 碰撞包「车身 × 对手车身」接触 solref timeconst(s) 下限。</summary>
+    internal const double DefaultV2BodyOpponentSolrefTimeconst = 0.015;
+
+    /// <summary>v2 / 碰撞包「车身 × 对手车身」接触 solref dampratio 下限。</summary>
+    internal const double DefaultV2BodyOpponentSolrefDampRatio = 1.2;
+
     /// <summary>解析为实际生效的侧向滑动摩擦；null 表示禁用各向异性接触对齐。</summary>
     internal double? ResolvedLateralSlide(bool isEnhanced)
         => LateralSlide < 0

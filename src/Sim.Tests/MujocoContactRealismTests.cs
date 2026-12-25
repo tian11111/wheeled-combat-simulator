@@ -567,4 +567,77 @@ public class MujocoContactRealismTests(ITestOutputHelper output)
         Assert.InRange(maxCon, 1, 999);
         Assert.InRange(maxEfc, 1, 3999);
     }
+
+    [Fact]
+    public void RobotPairContact_2027V3VsGlb2026_NoCatapultLaunchOrWheelPinchFlip()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var baseV2 = LoadV2() with { Blocks = [] };
+        var usPackScenario = baseV2 with
+        {
+            Vehicles = new Dictionary<string, VehicleProfile>(baseV2.Vehicles)
+            {
+                [RoleNames.Us] = baseV2.Vehicles[RoleNames.Us] with { CollisionPack = "2027-v3" },
+            },
+        };
+        var encounters = new (string Label, Pose2 Us, Pose2 Them)[]
+        {
+            ("flank-pinch-1", new() { X = 1.90, Y = 2.25, Th = -Math.PI / 2 }, new() { X = 1.78, Y = 1.85, Th = 2.4 }),
+            ("flank-pinch-2", new() { X = 2.70, Y = 2.08, Th = -Math.PI / 2 }, new() { X = 2.58, Y = 1.72, Th = 2.45 }),
+        };
+        var totalSeenWheelOpponent = 0;
+        foreach (var (label, usStart, themStart) in encounters)
+        {
+            var ctx = Context(WithStarts(usPackScenario,
+                (RoleNames.Us, usStart),
+                (RoleNames.Them, themStart)));
+            using var backend = new MujocoPhysicsBackend(ctx);
+            var model = backend.ExposedModel;
+            var usWheels = GeomIds(model, "wheel_geom_us_front_left", "wheel_geom_us_front_right",
+                "wheel_geom_us_rear_left", "wheel_geom_us_rear_right");
+            var themWheels = GeomIds(model, "wheel_geom_them_front_left", "wheel_geom_them_front_right",
+                "wheel_geom_them_rear_left", "wheel_geom_them_rear_right");
+            var allWheels = usWheels.Union(themWheels).ToHashSet();
+            var usGeoms = GeomIds(model, Enumerable.Range(0, 9).Select(i => $"robot_hull_us_{i}").ToArray())
+                .Union(usWheels).ToHashSet();
+            var themGeoms = GeomIds(model, "robot_chassis_them", "robot_shovel_them")
+                .Union(themWheels).ToHashSet();
+
+            double maxThemZg = 0;
+            double maxPenMm = 0;
+            var flipped = false;
+            var seenWheelOpponent = 0;
+            for (var i = 0; i < 80; i++)
+            {
+                ctx.Us.V = ctx.Us.Vehicle.MaxSpeed;
+                ctx.Us.W = 0.0;
+                ctx.Them.V = 0.0;
+                ctx.Them.W = 2.0;
+                backend.Step(MujocoModel.TickSeconds);
+                if (ctx.Them.ZG > maxThemZg) maxThemZg = ctx.Them.ZG;
+                if (backend.IsFlipped(ctx.Them)) flipped = true;
+                foreach (var c in MujocoContacts.ReadContacts(backend.ExposedData))
+                {
+                    maxPenMm = Math.Max(maxPenMm, -c.Dist * 1000.0);
+                    var isRobotPair = (usGeoms.Contains(c.Geom0) && themGeoms.Contains(c.Geom1))
+                        || (usGeoms.Contains(c.Geom1) && themGeoms.Contains(c.Geom0));
+                    if (isRobotPair && (allWheels.Contains(c.Geom0) || allWheels.Contains(c.Geom1)))
+                    {
+                        seenWheelOpponent++;
+                        Assert.Equal(WheelContactOptions.DefaultV2WheelOpponentSlide, c.F0, 6);
+                        Assert.True(c.Solref0 >= WheelContactOptions.DefaultV2WheelOpponentSolrefTimeconst - 1e-9,
+                            $"{label}: 轮-对手接触 solref[0] 过硬: {c.Solref0}");
+                        Assert.True(c.Solref1 >= WheelContactOptions.DefaultV2WheelOpponentSolrefDampRatio - 1e-9,
+                            $"{label}: 轮-对手接触 solref[1] 阻尼不足: {c.Solref1}");
+                    }
+                }
+            }
+            totalSeenWheelOpponent += seenWheelOpponent;
+            output.WriteLine($"{label}: maxThemZg={maxThemZg:F4}m flipped={flipped} maxPen={maxPenMm:F2}mm wheelOppHits={seenWheelOpponent}");
+            Assert.True(maxThemZg <= 0.14, $"{label}: glb-2026 被弹飞至 zG={maxThemZg:F4}m > 0.14m");
+            Assert.False(flipped, $"{label}: glb-2026 被轮缝夹挤翻覆");
+            Assert.True(maxPenMm <= 25.0, $"{label}: 碰撞穿透 {maxPenMm:F2}mm > 25.0mm");
+        }
+        Assert.True(totalSeenWheelOpponent > 0, "期望在侧向碰撞中检测到轮-对手接触并验证降摩擦/过阻尼生效");
+    }
 }

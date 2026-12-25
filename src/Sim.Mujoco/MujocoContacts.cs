@@ -19,6 +19,7 @@ internal static unsafe class MujocoContacts
     private const int ContactPosOffset = 8;   // mjContact: dist(0) → pos[3](8)
     private const int ContactFrameOffset = 32; // mjContact: frame[9](32) = n[0..2], t1[3..5], t2[6..8]
     private const int ContactFrictionOffset = 112; // mjContact: includemargin(104) → friction[5](112)
+    private const int ContactSolrefOffset = 152;   // mjContact: friction[5](112..152) → solref[2](152..168)
     private const int ContactGeom0Offset = 540;
     private const int ContactGeom1Offset = 544;
     private const int ContactPointerOrdinal = 98;
@@ -92,7 +93,8 @@ internal static unsafe class MujocoContacts
         double Nx, double Ny, double Nz,
         double T1x, double T1y, double T1z,
         double T2x, double T2y, double T2z,
-        double F0, double F1, double F2);
+        double F0, double F1, double F2,
+        double Solref0 = 0, double Solref1 = 0);
 
     /// <summary>读取当前 mjData arena 总容量与峰值使用量（验证重复重建约束不泄漏 arena）。</summary>
     internal static (long Narena, long MaxuseArena) ReadArenaUsage(IntPtr data)
@@ -126,6 +128,7 @@ internal static unsafe class MujocoContacts
             var pos = (double*)(c + ContactPosOffset);
             var frame = (double*)(c + ContactFrameOffset);
             var friction = (double*)(c + ContactFrictionOffset);
+            var solref = (double*)(c + ContactSolrefOffset);
             result.Add(new ContactSnapshot(
                 *(int*)(c + ContactGeom0Offset), *(int*)(c + ContactGeom1Offset),
                 *(double*)(c + ContactDistOffset),
@@ -133,7 +136,8 @@ internal static unsafe class MujocoContacts
                 frame[0], frame[1], frame[2],
                 frame[3], frame[4], frame[5],
                 frame[6], frame[7], frame[8],
-                friction[0], friction[1], friction[2]));
+                friction[0], friction[1], friction[2],
+                solref[0], solref[1]));
         }
         return result;
     }
@@ -223,6 +227,68 @@ internal static unsafe class MujocoContacts
             friction[0] = longFriction;
             friction[1] = latFriction;
             modified++;
+        }
+        return modified;
+    }
+
+    /// <summary>
+    /// 运行时调优跨车接触（us ↔ them）摩擦上限与过阻尼 solref，避免外露车轮滑入
+    /// 多凸块车身接缝时出现高摩擦爬墙夹挤与 EPA 法向反转弹射。不影响轮-地、轮-围栏与块接触。
+    /// 返回本子步被改写的接触条数。
+    /// </summary>
+    internal static int TuneRobotPairContacts(
+        IntPtr data,
+        HashSet<int> usGeoms,
+        HashSet<int> themGeoms,
+        HashSet<int> usWheels,
+        HashSet<int> themWheels,
+        double wheelSlide,
+        double wheelSolrefTimeconst,
+        double wheelSolrefDampRatio,
+        double bodyMaxSlide,
+        double bodySolrefTimeconst,
+        double bodySolrefDampRatio)
+    {
+        var header = (DataHeader*)data;
+        var ncon = header->Ncon;
+        if (ncon < 0 || ncon > MaxPlausibleContacts)
+        {
+            throw new InvalidOperationException($"Invalid MuJoCo contact count {ncon}; native ABI may be incompatible.");
+        }
+        if (ncon == 0) return 0;
+        var contacts = ContactArray(data);
+        var modified = 0;
+        for (var i = 0; i < ncon; i++)
+        {
+            var c = contacts + i * ContactBytes;
+            var g0 = *(int*)(c + ContactGeom0Offset);
+            var g1 = *(int*)(c + ContactGeom1Offset);
+            var isRobotPair = (usGeoms.Contains(g0) && themGeoms.Contains(g1))
+                || (usGeoms.Contains(g1) && themGeoms.Contains(g0));
+            if (!isRobotPair)
+            {
+                continue;
+            }
+            var hasWheel = usWheels.Contains(g0) || usWheels.Contains(g1)
+                || themWheels.Contains(g0) || themWheels.Contains(g1);
+            var friction = (double*)(c + ContactFrictionOffset);
+            var solref = (double*)(c + ContactSolrefOffset);
+            if (hasWheel)
+            {
+                friction[0] = Math.Min(friction[0], wheelSlide);
+                friction[1] = Math.Min(friction[1], wheelSlide);
+                solref[0] = Math.Max(solref[0], wheelSolrefTimeconst);
+                solref[1] = Math.Max(solref[1], wheelSolrefDampRatio);
+                modified++;
+            }
+            else
+            {
+                friction[0] = Math.Min(friction[0], bodyMaxSlide);
+                friction[1] = Math.Min(friction[1], bodyMaxSlide);
+                solref[0] = Math.Max(solref[0], bodySolrefTimeconst);
+                solref[1] = Math.Max(solref[1], bodySolrefDampRatio);
+                modified++;
+            }
         }
         return modified;
     }

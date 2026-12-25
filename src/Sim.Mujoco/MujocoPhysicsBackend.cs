@@ -13,6 +13,7 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
     private readonly HashSet<int> _themWheelGeoms = [];
     private readonly HashSet<int> _drivableGeoms = [];
     private readonly Dictionary<int, BlockRuntime> _blockGeoms = [];
+    private readonly Dictionary<BlockRuntime, int> _blockIndices = [];
     private readonly Dictionary<string, double> _driveV = [];
     private readonly Dictionary<int, string> _staticTags = [];
 
@@ -172,6 +173,8 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         // 子步数 × 子步长 = 一个裁判 tick(MujocoModel.SubstepsPerTick=25, 0.002 s/步,
         // MujocoTimebaseTests 钉住 25×0.002 == 0.05)。09-29 曾出现 SubstepsPerTick
         // 未随 MjcTimestep 同步、每 tick 只积分 0.02 s 的慢动作回归。
+        var activeTickRoles = new Dictionary<BlockRuntime, HashSet<string>>();
+        var substepBlockPairs = new List<(BlockRuntime A, BlockRuntime B)>();
         for (var i = 0; i < MujocoModel.SubstepsPerTick; i++)
         {
             if (lateralSlide is double latMu)
@@ -186,6 +189,7 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
             // 量一致; 只比较同一 tick 内 max 接触时刻是否相等(Physics.FinalizeBlockContacts),
             // 因此 10 点(旧 0.005 网格) → 25 点(0.002 网格) 不改变归属语义。
             var contactTime = (i + 1) * MujocoModel.MjcTimestep;
+            substepBlockPairs.Clear();
             MujocoContacts.Visit(_data, (a, b) =>
             {
                 if ((_usGeoms.Contains(a) && _themGeoms.Contains(b))
@@ -193,15 +197,25 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
                 {
                     robotsTouched = true;
                 }
-                if (_blockGeoms.TryGetValue(a, out var blockA))
+                var hasBlockA = _blockGeoms.TryGetValue(a, out var blockA);
+                var hasBlockB = _blockGeoms.TryGetValue(b, out var blockB);
+                if (hasBlockA)
                 {
-                    RecordBlockContact(blockA, b, contactTime);
+                    RecordBlockContact(blockA!, b, contactTime, activeTickRoles);
                 }
-                if (_blockGeoms.TryGetValue(b, out var blockB))
+                if (hasBlockB)
                 {
-                    RecordBlockContact(blockB, a, contactTime);
+                    RecordBlockContact(blockB!, a, contactTime, activeTickRoles);
+                }
+                if (hasBlockA && hasBlockB && !ReferenceEquals(blockA, blockB) && !blockA!.Out && !blockB!.Out)
+                {
+                    substepBlockPairs.Add((blockA, blockB));
                 }
             });
+            if (substepBlockPairs.Count > 0)
+            {
+                PropagateBlockPairContacts(substepBlockPairs, activeTickRoles, contactTime);
+            }
         }
         CopyStateToRuntime();
         UpdateStall(_context.Us, dt);
@@ -222,6 +236,23 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
             _drivableGeoms,
             usFx, usFy, usFz, themFx, themFy, themFz,
             longFriction, latFriction);
+        if (_hasAnyCollisionPack)
+        {
+            // 多凸块碰撞包（如 2027-v3 凹铲与前板接缝）需要跨车接触降摩擦与过阻尼，
+            // 抑制外露车轮卡缝引发的 EPA 法向反转弹射；原生 v1/v2 对局保持逐位不变。
+            aligned += MujocoContacts.TuneRobotPairContacts(
+                _data,
+                _usGeoms,
+                _themGeoms,
+                _usWheelGeoms,
+                _themWheelGeoms,
+                WheelContactOptions.DefaultV2WheelOpponentSlide,
+                WheelContactOptions.DefaultV2WheelOpponentSolrefTimeconst,
+                WheelContactOptions.DefaultV2WheelOpponentSolrefDampRatio,
+                WheelContactOptions.DefaultV2BodyOpponentMaxSlide,
+                WheelContactOptions.DefaultV2BodyOpponentSolrefTimeconst,
+                WheelContactOptions.DefaultV2BodyOpponentSolrefDampRatio);
+        }
         if (aligned > 0)
         {
             MujocoNative.MakeConstraint(_model, _data);
@@ -243,10 +274,167 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
         fz = 2.0 * (qx * qz - qw * qy);
     }
 
-    private void RecordBlockContact(BlockRuntime block, int geom, double contactTime)
+    private void RecordBlockContact(
+        BlockRuntime block,
+        int geom,
+        double contactTime,
+        Dictionary<BlockRuntime, HashSet<string>> activeTickRoles)
     {
-        if (_usGeoms.Contains(geom)) block.ContactThisStep.Add((RoleNames.Us, contactTime));
-        else if (_themGeoms.Contains(geom)) block.ContactThisStep.Add((RoleNames.Them, contactTime));
+        if (_usGeoms.Contains(geom))
+        {
+            block.ContactThisStep.Add((RoleNames.Us, contactTime));
+            if (!block.Out)
+            {
+                RecordActiveTickRole(activeTickRoles, block, RoleNames.Us);
+            }
+        }
+        else if (_themGeoms.Contains(geom))
+        {
+            block.ContactThisStep.Add((RoleNames.Them, contactTime));
+            if (!block.Out)
+            {
+                RecordActiveTickRole(activeTickRoles, block, RoleNames.Them);
+            }
+        }
+    }
+
+    private static bool RecordActiveTickRole(
+        Dictionary<BlockRuntime, HashSet<string>> activeTickRoles,
+        BlockRuntime block,
+        string role)
+    {
+        if (!activeTickRoles.TryGetValue(block, out var roles))
+        {
+            roles = new HashSet<string>(StringComparer.Ordinal);
+            activeTickRoles[block] = roles;
+        }
+        return roles.Add(role);
+    }
+
+    private void PropagateBlockPairContacts(
+        List<(BlockRuntime A, BlockRuntime B)> pairs,
+        Dictionary<BlockRuntime, HashSet<string>> activeTickRoles,
+        double contactTime)
+    {
+        // Pass 1: 同 tick 主动推链传播（Robot -> A -> B -> ...），按整个 50ms tick 内的活跃角色集合取并集，
+        // 避免 2ms 子步接触颤振抹掉双方同时互顶时的另一方归属。
+        var propagatedTargets = new HashSet<BlockRuntime>();
+        var maxIterations = Math.Max(1, _context.Blocks.Count);
+        for (var iter = 0; iter < maxIterations; iter++)
+        {
+            var changed = false;
+            foreach (var (a, b) in pairs)
+            {
+                if (activeTickRoles.TryGetValue(a, out var rolesA) && rolesA.Count > 0)
+                {
+                    foreach (var role in rolesA)
+                    {
+                        if (RecordActiveTickRole(activeTickRoles, b, role))
+                        {
+                            changed = true;
+                        }
+                    }
+                    propagatedTargets.Add(b);
+                }
+                if (activeTickRoles.TryGetValue(b, out var rolesB) && rolesB.Count > 0)
+                {
+                    foreach (var role in rolesB)
+                    {
+                        if (RecordActiveTickRole(activeTickRoles, a, role))
+                        {
+                            changed = true;
+                        }
+                    }
+                    propagatedTargets.Add(a);
+                }
+            }
+            if (!changed)
+            {
+                break;
+            }
+        }
+        foreach (var block in propagatedTargets)
+        {
+            if (activeTickRoles.TryGetValue(block, out var roles))
+            {
+                foreach (var role in roles)
+                {
+                    block.ContactThisStep.Add((role, contactTime));
+                }
+            }
+        }
+
+        // Pass 2: 跨帧撞球式滑行传播（双方本 tick 均无活跃机器人接触时，按连心趋近速度传播归属）。
+        const double minBallisticSpeed = 0.05;
+        const double minBallisticClosing = 0.02;
+        const double ballisticDominanceMargin = 0.01;
+        double[]? qpos = null;
+        double[]? qvel = null;
+        foreach (var (a, b) in pairs)
+        {
+            if (activeTickRoles.ContainsKey(a) || activeTickRoles.ContainsKey(b))
+            {
+                continue;
+            }
+            qpos ??= MujocoNative.ReadQpos(_model, _data);
+            qvel ??= MujocoNative.ReadQvel(_model, _data);
+            var ia = _blockIndices[a];
+            var ib = _blockIndices[b];
+            var dx = qpos[22 + ib * 7] - qpos[22 + ia * 7];
+            var dy = qpos[22 + ib * 7 + 1] - qpos[22 + ia * 7 + 1];
+            var dist = Math.Sqrt(dx * dx + dy * dy);
+            if (dist < 1e-6)
+            {
+                continue;
+            }
+            var nx = dx / dist;
+            var ny = dy / dist;
+            var avx = qvel[20 + ia * 6];
+            var avy = qvel[20 + ia * 6 + 1];
+            var bvx = qvel[20 + ib * 6];
+            var bvy = qvel[20 + ib * 6 + 1];
+            var vaTowardB = avx * nx + avy * ny;
+            var vbTowardA = -(bvx * nx + bvy * ny);
+            var closing = vaTowardB + vbTowardA;
+            if (closing <= minBallisticClosing)
+            {
+                continue;
+            }
+            if (vaTowardB > minBallisticSpeed && vaTowardB > vbTowardA + ballisticDominanceMargin
+                && a.LastContactRole is not null)
+            {
+                AppendPropagatedRole(b, a.LastContactRole, contactTime);
+            }
+            else if (vbTowardA > minBallisticSpeed && vbTowardA > vaTowardB + ballisticDominanceMargin
+                && b.LastContactRole is not null)
+            {
+                AppendPropagatedRole(a, b.LastContactRole, contactTime);
+            }
+            else if (vaTowardB > minBallisticSpeed && vbTowardA > minBallisticSpeed)
+            {
+                if (a.LastContactRole is not null)
+                {
+                    AppendPropagatedRole(b, a.LastContactRole, contactTime);
+                }
+                if (b.LastContactRole is not null)
+                {
+                    AppendPropagatedRole(a, b.LastContactRole, contactTime);
+                }
+            }
+        }
+    }
+
+    private static void AppendPropagatedRole(BlockRuntime dst, string role, double contactTime)
+    {
+        if (role == RoleNames.Us || role == RoleNames.Them)
+        {
+            dst.ContactThisStep.Add((role, contactTime));
+        }
+        else if (role == "simultaneous")
+        {
+            dst.ContactThisStep.Add((RoleNames.Us, contactTime));
+            dst.ContactThisStep.Add((RoleNames.Them, contactTime));
+        }
     }
 
     private void SetControls(RobotRuntime robot, int offset, double[] controls)
@@ -722,7 +910,10 @@ internal sealed class MujocoPhysicsBackend : IPhysicsBackend
             }
         }
         for (var i = 0; i < _context.Blocks.Count; i++)
+        {
             _blockGeoms.Add(GeomId($"block_geom_{i}"), _context.Blocks[i]);
+            _blockIndices[_context.Blocks[i]] = i;
+        }
         // 传感器 ray 命中的静态面归类(legacy SensorProbe 的 string tag 口径):
         // 走道地面 vs 台壁/台沿倒角/围栏。
         var groundId = GeomId("ground");

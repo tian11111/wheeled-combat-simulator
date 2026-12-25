@@ -343,7 +343,7 @@ internal static class MujocoModel
         var lateralSlide = wheelContact.ResolvedLateralSlide(true);
         var (_, longSlide, _, _) = wheelContact.Resolved(true);
         return new GeneratedModel(xml, assets,
-            Hash(xml, assets, lateralSlide is not null ? longSlide : null, lateralSlide),
+            Hash(xml, assets, lateralSlide is not null ? longSlide : null, lateralSlide, includeRobotPairTuning: true),
             metas[0], metas[1], true);
     }
 
@@ -547,7 +547,8 @@ internal static class MujocoModel
     /// 各向异性轮-地接触开启时 XML 轮体只写非地面摩擦(0.9), 因此同时把 "|aniso-long=…|aniso-lat=…"
     /// 纳入身份哈希, 确保 DR 缩放 WheelSlideFrictionScale 或注入 Slide 必然变更模型身份。
     /// </summary>
-    private static string Hash(string xml, IReadOnlyList<MujocoMeshAsset> assets, double? longSlide, double? lateralSlide)
+    private static string Hash(string xml, IReadOnlyList<MujocoMeshAsset> assets,
+        double? longSlide, double? lateralSlide, bool includeRobotPairTuning = false)
     {
         var payload = Encoding.UTF8.GetBytes(xml);
         if (assets.Count == 0 && lateralSlide is null)
@@ -567,7 +568,14 @@ internal static class MujocoModel
         }
         if (lateralSlide is double lat)
         {
-            var tag = Encoding.UTF8.GetBytes($"|aniso-long={N(longSlide!.Value)}|aniso-lat={N(lat)}");
+            var tagText = $"|aniso-long={N(longSlide!.Value)}|aniso-lat={N(lat)}";
+            if (includeRobotPairTuning)
+            {
+                tagText +=
+                    $"|pair-w={N(WheelContactOptions.DefaultV2WheelOpponentSlide)},{N(WheelContactOptions.DefaultV2WheelOpponentSolrefTimeconst)},{N(WheelContactOptions.DefaultV2WheelOpponentSolrefDampRatio)}"
+                    + $"|pair-b={N(WheelContactOptions.DefaultV2BodyOpponentMaxSlide)},{N(WheelContactOptions.DefaultV2BodyOpponentSolrefTimeconst)},{N(WheelContactOptions.DefaultV2BodyOpponentSolrefDampRatio)}";
+            }
+            var tag = Encoding.UTF8.GetBytes(tagText);
             sha.TransformBlock(tag, 0, tag.Length, null, 0);
         }
         sha.TransformFinalBlock([], 0, 0);
