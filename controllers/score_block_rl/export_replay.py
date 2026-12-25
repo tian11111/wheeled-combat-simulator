@@ -26,10 +26,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dotnet", default=None)
     parser.add_argument("--cli-dll", default="tmp/rl-cli-release/Sim.Cli.dll")
     parser.add_argument("--obs-profile", default="v2", choices=sorted(OBSERVATION_DIMS.keys()))
+    parser.add_argument("--frame-stack", type=int, default=None)
     parser.add_argument("--edge-shield", action="store_true")
     parser.add_argument("--opponent-pool", default="builtin")
     parser.add_argument("--us-pack", default=None)
     parser.add_argument("--them-pack", default=None)
+    parser.add_argument("--them-pack-pool", default=None)
     parser.add_argument("--reward", default="combat-v1", choices=list(REWARD_VARIANTS))
     return parser.parse_args()
 
@@ -63,7 +65,8 @@ def main() -> None:
     dotnet = resolve_dotnet_executable(args.dotnet)
 
     policy = None
-    expected_shape = (OBSERVATION_DIMS[args.obs_profile],)
+    base_dim = OBSERVATION_DIMS[args.obs_profile]
+    effective_frame_stack = int(args.frame_stack) if args.frame_stack is not None else 1
     if args.fsm_baseline:
         prefix = args.prefix or "fsm-baseline"
     else:
@@ -74,10 +77,13 @@ def main() -> None:
             raise SystemExit(f"model not found: {model_path}")
         policy = PPO.load(str(model_path))
         actual_shape = tuple(policy.observation_space.shape)
+        if args.frame_stack is None and len(actual_shape) == 1 and actual_shape[0] % base_dim == 0 and actual_shape[0] >= base_dim:
+            effective_frame_stack = actual_shape[0] // base_dim
+        expected_shape = (base_dim * effective_frame_stack,)
         if actual_shape != expected_shape:
             raise SystemExit(
                 f"model observation_space.shape {actual_shape} does not match "
-                f"--obs-profile {args.obs_profile} shape {expected_shape}"
+                f"--obs-profile {args.obs_profile} frame_stack={effective_frame_stack} shape {expected_shape}"
             )
         prefix = args.prefix or model_path.stem
 
@@ -94,6 +100,8 @@ def main() -> None:
         opponent_pool=args.opponent_pool,
         us_pack=args.us_pack,
         them_pack=args.them_pack,
+        them_pack_pool=args.them_pack_pool,
+        frame_stack=effective_frame_stack,
     ) as env:
         for seed in seeds:
             obs, info = env.reset(seed=seed)

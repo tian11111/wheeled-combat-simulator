@@ -174,6 +174,32 @@ public sealed class SensorSampler
     private static double IrVal(SensorProbe? pr, double range)
         => pr is null ? 0 : Js.Clamp((pr.Atten ?? 1) * (1 - pr.D / range), 0, 1);
 
+    private double DigitalIrSignal(SensorProbe? pr, double nominalRange, double rayRange)
+    {
+        if (pr is null)
+        {
+            return 0.0;
+        }
+        var trig = _params.IrTrigger != 0 ? _params.IrTrigger : 0.35;
+        var band = _params.IrHystBand != 0 ? _params.IrHystBand : 0.10;
+        var onEdge = Math.Min(0.90, trig + band + 0.12);
+        var angFactor = 0.75 + 0.25 * (pr.Atten ?? 1.0);
+        double distScore;
+        if (pr.D <= nominalRange)
+        {
+            distScore = onEdge + (1.0 - onEdge) * (1.0 - pr.D / nominalRange);
+        }
+        else if (rayRange > nominalRange && pr.D < rayRange)
+        {
+            distScore = onEdge * (rayRange - pr.D) / (rayRange - nominalRange);
+        }
+        else
+        {
+            distScore = 0.0;
+        }
+        return Js.Clamp(angFactor * distScore, 0.0, 1.0);
+    }
+
     private SensorProbe? EdgeProbeFor(RobotRuntime r, SensorChannel ch, (double X, double Y, double Z) p)
     {
         var ang = SensorAngle(r, ch);
@@ -291,7 +317,20 @@ public sealed class SensorSampler
                 value = Math.Max(value, _field.OnPlatform(sp.X, sp.Y) ? 1 : 0.12);
             }
         }
-        else if (ch.Type is SensorType.Digital or SensorType.IrDistance)
+        else if (ch.Type == SensorType.Digital)
+        {
+            var inclEdge = ch.Mode is "edge_target" or "edge";
+            var inclFence = ch.Mode == "fence";
+            var rayRange = Math.Min(3.0, range * 1.10);
+            probe = ProbeRayFor(r, ch, p, ang, half, rayRange, inclEdge, inclFence);
+            value = DigitalIrSignal(probe, range, rayRange);
+            if (ch.Mode == "edge_target" && _field.OnPlatform(r.X, r.Y))
+            {
+                var sp = FrontPt(r, 0.25);
+                value = Math.Max(value, _field.OnPlatform(sp.X, sp.Y) ? 1 : 0.12);
+            }
+        }
+        else if (ch.Type == SensorType.IrDistance)
         {
             var inclEdge = ch.Mode is "edge_target" or "edge";
             var inclFence = ch.Mode == "fence";

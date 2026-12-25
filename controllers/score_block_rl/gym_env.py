@@ -18,9 +18,55 @@ MAX_POLICY_TICKS = 2400
 
 
 #: Supported observation profiles and their exact flattened lengths.
-OBSERVATION_DIMS = {"v1": 11, "v2": 26, "v3_e2e": 32}
+OBSERVATION_DIMS = {"v1": 11, "v2": 26, "v3_e2e": 32, "v4_e2e": 42}
 #: Supported reward variants.
-REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1")
+REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1", "e2e-v2")
+
+
+class ObservationStacker:
+    """Deterministic FIFO frame stacker shared by training, evaluation, and desktop runner.
+
+    ``reset(obs)`` tiles the initial frame across all slots; ``push(obs)`` drops the
+    oldest frame and appends ``obs`` at the tail. When ``frame_stack == 1``, returns
+    a float32 view/array with zero stacking overhead.
+    """
+
+    def __init__(self, obs_dim: int, frame_stack: int = 1):
+        if obs_dim <= 0:
+            raise ValueError(f"obs_dim must be positive, got {obs_dim}")
+        if frame_stack < 1:
+            raise ValueError(f"frame_stack must be >= 1, got {frame_stack}")
+        self.obs_dim = int(obs_dim)
+        self.frame_stack = int(frame_stack)
+        self._buf = np.zeros((self.frame_stack, self.obs_dim), dtype=np.float32)
+        self._initialized = False
+
+    def clear(self) -> None:
+        self._buf.fill(0.0)
+        self._initialized = False
+
+    def reset(self, obs: np.ndarray) -> np.ndarray:
+        frame = np.asarray(obs, dtype=np.float32)
+        if frame.shape != (self.obs_dim,) or not np.isfinite(frame).all():
+            raise RuntimeError(f"expected {self.obs_dim} finite values, got shape {frame.shape}")
+        if self.frame_stack == 1:
+            self._initialized = True
+            return frame.copy()
+        self._buf[:] = frame[None, :]
+        self._initialized = True
+        return self._buf.reshape(-1).copy()
+
+    def push(self, obs: np.ndarray) -> np.ndarray:
+        if not self._initialized:
+            return self.reset(obs)
+        frame = np.asarray(obs, dtype=np.float32)
+        if frame.shape != (self.obs_dim,) or not np.isfinite(frame).all():
+            raise RuntimeError(f"expected {self.obs_dim} finite values, got shape {frame.shape}")
+        if self.frame_stack == 1:
+            return frame.copy()
+        self._buf[:-1] = self._buf[1:]
+        self._buf[-1] = frame
+        return self._buf.reshape(-1).copy()
 #: Supported episode start phases.
 START_PHASES = ("score_block", "t0")
 #: Supported domain-randomization modes for rl-env.
@@ -75,8 +121,10 @@ class ScoreBlockEnv(gym.Env):
                  reward: str = "v4", obs_profile: str = "v1",
                  edge_shield: bool = False, opponent_pool: Optional[str] = None,
                  us_pack: Optional[str] = None, them_pack: Optional[str] = None,
+                 them_pack_pool: Optional[str] = None,
                  dr: str = "off", dr_buckets: int = 0,
-                 start_phase: str = "score_block", random_start_prob: float = 0.0):
+                 start_phase: str = "score_block", random_start_prob: float = 0.0,
+                 frame_stack: int = 1):
         super().__init__()
         if seed_pool is not None and not seed_pool:
             raise ValueError("seed_pool must contain at least one seed")
@@ -99,10 +147,15 @@ class ScoreBlockEnv(gym.Env):
         if self._obs_profile not in OBSERVATION_DIMS:
             raise ValueError(f"unknown obs_profile: {self._obs_profile!r}")
         self._obs_dim = OBSERVATION_DIMS[self._obs_profile]
+        self._frame_stack = int(frame_stack)
+        if self._frame_stack < 1:
+            raise ValueError(f"frame_stack must be >= 1, got {self._frame_stack}")
+        self._stacker = ObservationStacker(self._obs_dim, self._frame_stack)
         self._edge_shield = bool(edge_shield)
         self._opponent_pool = opponent_pool
         self._us_pack = us_pack
         self._them_pack = them_pack
+        self._them_pack_pool = them_pack_pool
         self._dr = str(dr)
         if self._dr not in DR_MODES:
             raise ValueError(f"unknown dr mode: {self._dr!r}")
@@ -116,7 +169,8 @@ class ScoreBlockEnv(gym.Env):
         if not (0.0 <= self._random_start_prob <= 1.0):
             raise ValueError("random_start_prob must be in [0.0, 1.0]")
         self.action_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
-        self.observation_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(self._obs_dim,), dtype=np.float32)
+        self.observation_space = gym.spaces.Box(
+            low=-1.0, high=1.0, shape=(self._obs_dim * self._frame_stack,), dtype=np.float32)
         self._reward = str(reward)
         if self._reward not in REWARD_VARIANTS:
             raise ValueError(f"unknown reward variant: {self._reward!r}")
@@ -139,6 +193,8 @@ class ScoreBlockEnv(gym.Env):
             cmd += ["--us-pack", str(self._us_pack)]
         if self._them_pack:
             cmd += ["--them-pack", str(self._them_pack)]
+        if self._them_pack_pool:
+            cmd += ["--them-pack-pool", str(self._them_pack_pool)]
         if self._dr != "off":
             cmd += ["--dr", self._dr]
         if self._dr_buckets > 0:
@@ -187,7 +243,7 @@ class ScoreBlockEnv(gym.Env):
             obs = np.asarray(reply["obs"], dtype=np.float32)
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError("rl-env response is missing a valid observation") from exc
-        if obs.shape != self.observation_space.shape or not np.isfinite(obs).all():
+        if obs.shape != (self._obs_dim,) or not np.isfinite(obs).all():
             raise RuntimeError(
                 f"rl-env observation must be {self._obs_dim} finite values, got shape {obs.shape}")
         return obs
@@ -218,7 +274,8 @@ class ScoreBlockEnv(gym.Env):
         reply = self._send(request)
         if reply.get("type") != "reset":
             raise RuntimeError(f"expected reset response, got {reply.get('type')!r}")
-        obs = self._observation(reply)
+        raw_obs = self._observation(reply)
+        obs = self._stacker.reset(raw_obs)
         self._last_info = self._info(reply)
         return obs, {"seed": chosen, **self._last_info}
 
@@ -227,8 +284,8 @@ class ScoreBlockEnv(gym.Env):
         if action_array.shape != (2,) or not np.isfinite(action_array).all():
             raise ValueError("action must contain two finite values")
         v = float(np.clip(action_array[0], -1.0, 1.0))
-        if self._obs_profile in ("v2", "v3_e2e"):
-            # v2 / v3_e2e send normalized [-1, 1] commands; C# scales by vehicle MaxSpeed / TurnRate.
+        if self._obs_profile in ("v2", "v3_e2e", "v4_e2e"):
+            # v2 / v3_e2e / v4_e2e send normalized [-1, 1] commands; C# scales by vehicle MaxSpeed / TurnRate.
             w = float(np.clip(action_array[1], -1.0, 1.0))
         else:
             w = float(np.clip(action_array[1], -1.0, 1.0)) * 2.0
@@ -257,7 +314,8 @@ class ScoreBlockEnv(gym.Env):
         if not np.isfinite(reward) or not isinstance(terminated, bool) or not isinstance(truncated, bool):
             raise RuntimeError("rl-env returned invalid reward or termination flags")
         self._last_info = self._info(reply)
-        return self._observation(reply), reward, terminated, truncated, self._last_info
+        raw_obs = self._observation(reply)
+        return self._stacker.push(raw_obs), reward, terminated, truncated, self._last_info
 
     def export_replay(self, path: str | Path, *, post_ticks: int = 0) -> dict[str, Any]:
         """Export the current episode as a standard ``sim-replay-v1`` ReplayFile."""

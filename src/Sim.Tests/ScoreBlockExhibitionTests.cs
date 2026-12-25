@@ -534,6 +534,109 @@ public class ScoreBlockExhibitionTests
         Assert.Contains("端到端RL(t=0) 已交回FSM(aggressor)·增益块已清完", session.FormatStatus(engine));
     }
 
+    [Fact]
+    public void ScoreRetreat_WhenParallelToEdge_SteersTowardCenterAndExitsWithoutTwitching()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var engine = MatchEngineHost.Create(MujocoScenario());
+        engine.Arm();
+        // Place robot close to the west platform edge (x=0.70), facing north (+Y, parallel to edge => towardCenter≈0).
+        engine.Us.X = 0.85;
+        engine.Us.Y = 1.90;
+        engine.Us.Th = Math.PI / 2.0;
+        engine.Us.Fsm.Manual = false;
+        engine.Us.Fsm.State = FsmState.Search;
+        engine.Us.Fsm.Scan = new ScanState { Phase = "score_retreat", Dir = 1, T = 0 };
+        engine.Us.Fsm.FlipLatched = false;
+
+        var startEdge = engine.Field.DistToNearestEdge(engine.Us.X, engine.Us.Y);
+        var fsm = new FsmController(
+            engine.Field, engine.PhysicsBackend, new SimParameters(), () => 0.5,
+            engine.Us, engine.Them, engine.Blocks.ToList(), new EventBus(),
+            new Sim.Core.ClassifyRateVision(new SimParameters()), (_, _) => { });
+        var vSignFlips = 0;
+        var prevNonZeroSign = 0;
+        var exitedAt = -1;
+        for (var tick = 0; tick < 50; tick++)
+        {
+            fsm.FsmTickFor(engine.Us, 0.05);
+            if (Math.Abs(engine.Us.V) > 0.05)
+            {
+                var sign = Math.Sign(engine.Us.V);
+                if (prevNonZeroSign != 0 && sign != prevNonZeroSign)
+                {
+                    vSignFlips++;
+                }
+                prevNonZeroSign = sign;
+            }
+            if (engine.Us.Fsm.Scan.Phase != "score_retreat")
+            {
+                exitedAt = tick;
+                break;
+            }
+            // Integrate simple kinematics so we verify heading & edge clearance progression.
+            engine.Us.Th += engine.Us.W * 0.05;
+            engine.Us.X += Math.Cos(engine.Us.Th) * engine.Us.V * 0.05;
+            engine.Us.Y += Math.Sin(engine.Us.Th) * engine.Us.V * 0.05;
+        }
+        Assert.Equal(0, vSignFlips);
+        Assert.True(exitedAt >= 0, "score_retreat must exit cleanly within 2.5s (50 ticks)");
+        Assert.True(engine.Field.DistToNearestEdge(engine.Us.X, engine.Us.Y) > startEdge + 0.15,
+            $"expected robot to move away from edge (start={startEdge:0.000}, end={engine.Field.DistToNearestEdge(engine.Us.X, engine.Us.Y):0.000})");
+    }
+
+    [Fact]
+    public void RecoverSpin_WhenPinnedAtOuterFenceCornerWithStaleVelocity_UnsticksAndTransitionsToMount()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var baseScenario = MujocoScenario();
+        var scenario = baseScenario with
+        {
+            Field = baseScenario.Field with
+            {
+                Starts = new Dictionary<string, Pose2>
+                {
+                    [RoleNames.Us] = new() { X = 3.55, Y = 0.45, Th = -0.35 },
+                    [RoleNames.Them] = new() { X = 1.90, Y = 1.90, Th = Math.PI },
+                },
+            },
+        };
+        using var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        engine.Us.Fsm.Manual = false;
+        engine.Us.Fsm.State = FsmState.Recover;
+        engine.Us.Fsm.Rec = new RecoverState { Phase = "spin", Count = 1, T = 0, FallDir = -Math.PI / 4 };
+        engine.Us.V = 0.70; // stale command leaked from edgeback timeout
+
+        double FenceClearance()
+        {
+            var (lx, ly) = engine.Field.Transform.WorldToLocalPoint(engine.Us.X, engine.Us.Y);
+            var fs = engine.Field.Field.FieldSize;
+            return Math.Min(Math.Min(lx, fs - lx), Math.Min(ly, fs - ly));
+        }
+
+        var startClearance = FenceClearance();
+        var leftSpin = false;
+        var maxClearance = startClearance;
+        for (var tick = 0; tick < 120; tick++)
+        {
+            engine.Tick(null, RobotAction.Zero);
+            if (tick == 0)
+            {
+                Assert.True(engine.Us.V <= 0.40, $"stale edgeback velocity leaked into spin: V={engine.Us.V}");
+            }
+            maxClearance = Math.Max(maxClearance, FenceClearance());
+            if (engine.Us.Fsm.State != FsmState.Recover || engine.Us.Fsm.Rec.Phase != "spin")
+            {
+                leftSpin = true;
+                break;
+            }
+        }
+        Assert.True(maxClearance >= startClearance + 0.08,
+            $"expected robot to pull away from outer fence corner (start={startClearance:0.000}, max={maxClearance:0.000}, finalPos=({engine.Us.X:0.000},{engine.Us.Y:0.000}))");
+        Assert.True(leftSpin, "expected robot to exit Recover.spin within 120 ticks (6.0s)");
+    }
+
     /// <summary>跑一次 rl-env reset, 返回其 obs/entry_tick/target_name（Console 重定向口径同 RlEnvCommandTests）。</summary>
     private static (double[] Obs, int EntryTick, string TargetName) RunRlEnvReset(int seed)
     {

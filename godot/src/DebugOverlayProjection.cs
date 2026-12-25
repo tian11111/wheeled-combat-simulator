@@ -261,7 +261,7 @@ public static class DebugOverlayProjection
                 Vec3? fovRight = null;
                 if (!isPointSensor)
                 {
-                    var range = Math.Clamp(ch.Range, 0.05, 1.2);
+                    var range = Math.Clamp(ch.Range, 0.05, 3.0);
                     var dir = robot.Th + ch.Angle;
                     rayEnd = new Vec3(wx + Math.Cos(dir) * range, originUp, wy + Math.Sin(dir) * range);
                     if (ch.Fov > 0.02)

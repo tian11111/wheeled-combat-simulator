@@ -69,12 +69,143 @@ def _hybrid_teacher_action(
     return np.asarray(action, dtype=np.float32), off_ticks, post_mount_ticks, False
 
 
+def _v4_mount_or_clear_action(obs: np.ndarray) -> tuple[np.ndarray | None, bool]:
+    """Pure Markovian mount + bidirectional post-mount edge clearance (ZERO hidden counters)."""
+    center_on = float(obs[8]) >= 0.5
+    signed_edge = float(obs[7]) * 1.2  # meters (halfSide = 1.20m)
+    if not center_on:
+        mf, ml = float(obs[34]) * 0.70, float(obs[35]) * 0.70
+        cf, cl = float(obs[36]) * 2.4, float(obs[37]) * 2.4
+        dist_m = math.hypot(mf, ml)
+        # Outer-corner avoidance: steer slightly inward toward flat step face instead of corner vertex.
+        if abs(float(obs[10])) >= 0.98 and abs(float(obs[11])) >= 0.98 and dist_m > 0.22:
+            tf = 0.60 * mf + 0.40 * cf
+            tl = 0.60 * ml + 0.40 * cl
+        else:
+            tf, tl = mf, ml
+        edge_nx, edge_ny = float(obs[14]), float(obs[15])
+        near_lip = (dist_m <= 0.16) or (signed_edge >= -0.08)
+        if near_lip and math.hypot(edge_nx, edge_ny) > 0.1:
+            err = math.atan2(edge_ny, edge_nx)  # nose outward => tail strictly inward
+            if abs(err) > 0.38:
+                return np.asarray([0.0, float(np.clip(err * 1.3, -0.75, 0.75))], dtype=np.float32), True
+            return np.asarray([-0.96, float(np.clip(err * 1.2, -0.40, 0.40))], dtype=np.float32), True
+        err = math.atan2(-tl, -tf)
+        if abs(err) > 0.22:
+            return np.asarray([0.0, float(np.clip(err * 1.2, -0.75, 0.75))], dtype=np.float32), True
+        return np.asarray([-0.95, float(np.clip(err * 1.4, -0.45, 0.45))], dtype=np.float32), True
+
+    if signed_edge < 0.22 and math.hypot(float(obs[0]), float(obs[1])) * 2.4 > 0.45:
+        cf, cl = float(obs[36]), float(obs[37])
+        if cf >= 0.0:
+            err = math.atan2(cl, cf)
+            return np.asarray([0.90, float(np.clip(err * 1.3, -0.60, 0.60))], dtype=np.float32), True
+        err = math.atan2(-cl, -cf)
+        return np.asarray([-0.90, float(np.clip(err * 1.3, -0.60, 0.60))], dtype=np.float32), True
+    return None, False
+
+
+def _geom_v4_teacher_action(obs: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Pure Markovian geometric behind-block pusher with debuff avoidance and edge safety."""
+    act, is_mc = _v4_mount_or_clear_action(obs)
+    if act is not None:
+        return act, is_mc
+    bf, bl = float(obs[0]) * 2.4, float(obs[1]) * 2.4
+    pnf, pnl = float(obs[27]), float(obs[28])
+    pnorm = math.hypot(pnf, pnl)
+    if pnorm > 1e-4:
+        pnf, pnl = pnf / pnorm, pnl / pnorm
+    else:
+        pnf, pnl = 1.0, 0.0
+
+    hazard = float(obs[26])
+    if hazard > 0.25 and float(obs[25]) > 0.5:
+        df, dl = float(obs[23]) * 2.4, float(obs[24]) * 2.4
+        cross = pnf * (dl - bl) - pnl * (df - bf)
+        side_sign = -1.0 if cross >= 0 else 1.0
+        ang = side_sign * 0.85 * hazard
+        ca, sa = math.cos(ang), math.sin(ang)
+        pnf, pnl = ca * pnf - sa * pnl, sa * pnf + ca * pnl
+
+    sf, sl = bf - pnf * 0.30, bl - pnl * 0.30
+    d_blk = math.hypot(bf, bl)
+    align = ((bf * pnf + bl * pnl) / max(1e-4, d_blk)) if d_blk > 1e-4 else 1.0
+    if align < 0.35 and d_blk < 0.55:
+        cross_us = (-bf) * pnl - (-bl) * pnf
+        arc_sign = 1.0 if cross_us >= 0 else -1.0
+        gf = sf - pnl * 0.32 * arc_sign
+        gl = sl + pnf * 0.32 * arc_sign
+    elif align > 0.65 and d_blk < 0.55:
+        gf = bf + pnf * 0.15
+        gl = bl + pnl * 0.15
+    else:
+        gf, gl = sf, sl
+
+    signed_edge = float(obs[7]) * 1.2
+    edge_nx, edge_ny = float(obs[14]), float(obs[15])
+    if signed_edge < 0.22 and (gf * edge_nx + gl * edge_ny) > 0 and not (align > 0.78 and d_blk < 0.34):
+        gf -= edge_nx * 0.35
+        gl -= edge_ny * 0.35
+
+    ang_err = math.atan2(gl, gf)
+    if abs(ang_err) > 0.65:
+        return np.asarray([0.15, float(np.clip(ang_err * 1.1, -0.85, 0.85))], dtype=np.float32), False
+    spd = 1.0 if abs(ang_err) < 0.30 else 0.65
+    return np.asarray([spd, float(np.clip(ang_err * 1.5, -0.85, 0.85))], dtype=np.float32), False
+
+
+def _markov_v4_teacher_action(
+    obs: np.ndarray,
+    teacher_v2: PPO,
+) -> tuple[np.ndarray, bool]:
+    """Pure Markovian mount/clear teacher for v4_e2e + legacy teacher_v2 pusher."""
+    act, is_mc = _v4_mount_or_clear_action(obs)
+    if act is not None:
+        return act, is_mc
+    signed_edge = float(obs[7]) * 1.2
+    side = 2.4
+    half_side = 1.2
+    bx_w = float(obs[2]) * half_side + 1.9
+    by_w = float(obs[3]) * half_side + 1.9
+    v2_obs = np.zeros(26, dtype=np.float32)
+    v2_obs[0] = obs[0]
+    v2_obs[1] = obs[1]
+    v2_obs[2] = float(np.clip(bx_w / side, -1.0, 1.0))
+    v2_obs[3] = float(np.clip(by_w / side, -1.0, 1.0))
+    v2_obs[4] = obs[39]  # prev_cmd_v matches what legacy teacher_v2 trained on
+    v2_obs[5] = obs[6]
+    v2_obs[6] = obs[8]
+    v2_obs[7] = 1.0
+    v2_obs[8] = obs[9]
+    v2_obs[9] = obs[10]
+    v2_obs[10] = obs[11]
+    v2_obs[11] = obs[12]
+    v2_obs[12] = obs[13]
+    v2_obs[13] = float(np.clip(signed_edge / half_side, -1.0, 1.0))
+    v2_obs[14] = obs[14]
+    v2_obs[15] = obs[15]
+    v2_obs[16] = obs[16]
+    v2_obs[17] = obs[17]
+    v2_obs[18] = float(np.clip(obs[18] * 2.0, -1.0, 1.0))
+    v2_obs[19] = float(np.clip(obs[19] * 2.0, -1.0, 1.0))
+    v2_obs[20] = obs[22]
+    v2_obs[21] = obs[23]
+    v2_obs[22] = obs[24]
+    v2_obs[23] = obs[25]
+    v2_obs[24] = obs[27]
+    v2_obs[25] = obs[28]
+    action, _ = teacher_v2.predict(v2_obs, deterministic=True)
+    return np.asarray(action, dtype=np.float32), False
+
+
 def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
     seeds: list[int] = list(args_dict["seeds"])  # type: ignore[arg-type]
     max_speed = float(args_dict["max_speed"])
     max_turn = float(args_dict["max_turn"])
     gamma = float(args_dict["gamma"])
     teacher_path = args_dict.get("teacher_v2_model")
+    geom_teacher = bool(args_dict.get("geom_teacher", False))
+    use_python_teacher = bool(teacher_path) or geom_teacher
     teacher_v2: PPO | None = None
     if teacher_path:
         torch.set_num_threads(1)
@@ -88,17 +219,19 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
         duration=120.0,
         seed_pool=seeds,
         max_policy_ticks=int(args_dict["max_policy_ticks"]),
-        trace=(teacher_v2 is None),
+        trace=(not use_python_teacher),
         reward=str(args_dict["reward"]),
         obs_profile=str(args_dict["obs_profile"]),
         edge_shield=bool(args_dict["edge_shield"]),
         opponent_pool=args_dict["opponent_pool"],  # type: ignore[arg-type]
         us_pack=args_dict["us_pack"],  # type: ignore[arg-type]
         them_pack=args_dict["them_pack"],  # type: ignore[arg-type]
+        them_pack_pool=args_dict.get("them_pack_pool"),  # type: ignore[arg-type]
         dr=str(args_dict.get("dr", "off")),
         dr_buckets=int(args_dict.get("dr_buckets", 0)),
         start_phase=str(args_dict.get("start_phase", "score_block")),
         random_start_prob=float(args_dict.get("random_start_prob", 0.0)),
+        frame_stack=int(args_dict.get("frame_stack", 1)),
     ) as env:
         for seed in seeds:
             obs, info = env.reset(seed=seed)
@@ -125,9 +258,22 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
             last_info = info
             total_reward = 0.0
             for _ in range(int(args_dict["max_policy_ticks"])):
-                if teacher_v2 is not None:
-                    act, off_ticks, post_mount_ticks, is_mc = _hybrid_teacher_action(
-                        obs, teacher_v2, off_ticks, post_mount_ticks)
+                if geom_teacher:
+                    raw_frame = obs[-42:] if len(obs) > 42 else obs
+                    act, is_mc = _geom_v4_teacher_action(raw_frame)
+                    next_obs, reward, terminated, truncated, step_info = env.step(act)
+                    ep_obs.append(np.asarray(obs, dtype=np.float32))
+                    ep_act.append(np.clip(act, -1.0, 1.0).astype(np.float32))
+                    ep_rew.append(float(reward))
+                    ep_mc.append(is_mc)
+                    keep_mask.append(True)
+                elif teacher_v2 is not None:
+                    if str(args_dict["obs_profile"]) == "v4_e2e":
+                        raw_frame = obs[-42:] if len(obs) > 42 else obs
+                        act, is_mc = _markov_v4_teacher_action(raw_frame, teacher_v2)
+                    else:
+                        act, off_ticks, post_mount_ticks, is_mc = _hybrid_teacher_action(
+                            obs, teacher_v2, off_ticks, post_mount_ticks)
                     next_obs, reward, terminated, truncated, step_info = env.step(act)
                     ep_obs.append(np.asarray(obs, dtype=np.float32))
                     ep_act.append(np.clip(act, -1.0, 1.0).astype(np.float32))
@@ -179,6 +325,7 @@ def _collect_chunk(args_dict: dict[str, object]) -> list[dict[str, object]]:
                 "opponent_controller": last_info.get("opponent_controller", "builtin"),
                 "us_block_scores": int(last_info.get("us_block_scores", 0)),
                 "us_drops": int(last_info.get("us_drops", 0)),
+                "remount_count": int(last_info.get("remount_count", 0)),
                 "us_debuff_pushes": int(last_info.get("us_debuff_pushes", 0)),
                 "mounted_ever": bool(last_info.get("mounted_ever", False)),
                 "center_reached": bool(last_info.get("center_reached", False)),
@@ -222,11 +369,15 @@ def main() -> None:
     parser.add_argument("--opponent-pool", default="builtin,aggressor,rusher,guardian")
     parser.add_argument("--us-pack", default=None)
     parser.add_argument("--them-pack", default=None)
+    parser.add_argument("--them-pack-pool", default=None)
+    parser.add_argument("--frame-stack", type=int, default=1)
     parser.add_argument("--dr", default="off", choices=list(DR_MODES))
     parser.add_argument("--dr-buckets", type=int, default=0)
     parser.add_argument("--start-phase", default="score_block", choices=list(START_PHASES))
     parser.add_argument("--random-start-prob", type=float, default=0.0)
     parser.add_argument("--teacher-v2-model", default=None)
+    parser.add_argument("--geom-teacher", action="store_true",
+                        help="use pure Markovian geometric behind-block teacher for v4_e2e")
     parser.add_argument("--reward", default="combat-v1", choices=list(REWARD_VARIANTS))
     parser.add_argument("--net-arch", default="128,128")
     parser.add_argument("--epochs", type=int, default=30)
@@ -236,6 +387,10 @@ def main() -> None:
     parser.add_argument("--score-weight", type=float, default=3.0)
     parser.add_argument("--init-std", type=float, default=0.25)
     parser.add_argument("--keep-drops", action="store_true")
+    parser.add_argument("--no-critic-bc", action="store_true",
+                        help="skip MC critic pretraining (recommended for v4_e2e to avoid survivorship bias)")
+    parser.add_argument("--max-kept-ticks", type=int, default=0,
+                        help="optional episode length cap for kept BC demos (0 = no cap)")
     parser.add_argument("--all-states", action="store_true")
     parser.add_argument("--seed", type=int, default=20261227)
     parser.add_argument("--out", required=True)
@@ -271,7 +426,7 @@ def main() -> None:
         max_speed = 1.5
     raw_max_turn = float(us_profile.get("maxTurnRate") or 4.0)
     max_turn = min(raw_max_turn if raw_max_turn > 0 else 4.0, 3.0)
-    obs_dim = OBSERVATION_DIMS[args.obs_profile]
+    obs_dim = OBSERVATION_DIMS[args.obs_profile] * max(1, int(args.frame_stack))
     net_arch = _parse_net_arch(args.net_arch)
 
     pool = sorted(TRAIN_EPISODE_SEEDS - {TRAIN_SEED})
@@ -295,11 +450,14 @@ def main() -> None:
             "opponent_pool": args.opponent_pool,
             "us_pack": args.us_pack,
             "them_pack": args.them_pack,
+            "them_pack_pool": args.them_pack_pool,
+            "frame_stack": int(args.frame_stack),
             "dr": args.dr,
             "dr_buckets": args.dr_buckets,
             "start_phase": args.start_phase,
             "random_start_prob": args.random_start_prob,
             "teacher_v2_model": teacher_v2_model,
+            "geom_teacher": bool(args.geom_teacher),
             "reward": args.reward,
             "gamma": args.gamma,
             "max_speed": max_speed,
@@ -317,16 +475,31 @@ def main() -> None:
     valid_eps = [ep for ep in episodes if not ep["no_score_block"]]
     no_sb_count = len(episodes) - len(valid_eps)
     total_raw_transitions = sum(int(ep["raw_transitions"]) for ep in valid_eps)
-    hybrid_mode = teacher_v2_model is not None
+    hybrid_mode = (teacher_v2_model is not None) or bool(args.geom_teacher)
+    is_v4_bc = args.obs_profile == "v4_e2e"
+    max_kept_ticks = int(args.max_kept_ticks) if int(args.max_kept_ticks) > 0 else (750 if (is_v4_bc and hybrid_mode) else 0)
+    no_critic_bc = bool(args.no_critic_bc) or (is_v4_bc and hybrid_mode)
     if hybrid_mode:
-        kept_eps = [
-            ep for ep in valid_eps
-            if bool(ep.get("mounted_ever", False))
-            and int(ep["us_drops"]) == 0
-            and int(ep["us_debuff_pushes"]) == 0
-            and int(ep["us_block_scores"]) >= 1
-            and len(ep["ret"]) > 0
-        ]
+        if is_v4_bc:
+            # v4 清洗规则: 剔除僵持长局；保留零掉台或“掉台后成功重登台”的恢复局。
+            kept_eps = [
+                ep for ep in valid_eps
+                if bool(ep.get("mounted_ever", False))
+                and int(ep["us_debuff_pushes"]) == 0
+                and int(ep["us_block_scores"]) >= 1
+                and (int(ep["us_drops"]) == 0 or int(ep.get("remount_count", 0)) >= int(ep["us_drops"]))
+                and (max_kept_ticks == 0 or int(ep["policy_ticks"]) <= max_kept_ticks)
+                and len(ep["ret"]) > 0
+            ]
+        else:
+            kept_eps = [
+                ep for ep in valid_eps
+                if bool(ep.get("mounted_ever", False))
+                and int(ep["us_drops"]) == 0
+                and int(ep["us_debuff_pushes"]) == 0
+                and int(ep["us_block_scores"]) >= 1
+                and len(ep["ret"]) > 0
+            ]
     else:
         kept_eps = [
             ep for ep in valid_eps
@@ -355,7 +528,11 @@ def main() -> None:
         if hybrid_mode:
             w_chunks = []
             for ep in ep_list:
+                ep_len = max(1, len(ep["ret"]))  # type: ignore[arg-type]
                 ep_w = args.score_weight if int(ep["us_block_scores"]) >= 2 else 1.5
+                if is_v4_bc:
+                    # 每局均权，防止长局稀释快清局。
+                    ep_w = ep_w * (400.0 / ep_len)
                 mc = np.asarray(ep["mc"], dtype=bool)
                 w_chunks.append(np.where(mc, ep_w * 2.0, ep_w).astype(np.float32))
             w_all = np.concatenate(w_chunks, axis=0)
@@ -437,11 +614,14 @@ def main() -> None:
             loss_a.backward()
             actor_opt.step()
 
-            critic_opt.zero_grad()
-            pred_v = policy.value_net(policy.mlp_extractor.value_net(bx)).squeeze(-1)
-            loss_c = (huber(pred_v, br) * bw).mean()
-            loss_c.backward()
-            critic_opt.step()
+            if not no_critic_bc:
+                critic_opt.zero_grad()
+                pred_v = policy.value_net(policy.mlp_extractor.value_net(bx)).squeeze(-1)
+                loss_c = (huber(pred_v, br) * bw).mean()
+                loss_c.backward()
+                critic_opt.step()
+            else:
+                loss_c = torch.tensor(0.0)
 
             bs = len(bx)
             a_sum += float(loss_a.item()) * bs
@@ -464,7 +644,7 @@ def main() -> None:
                 copy.deepcopy(policy.mlp_extractor.policy_net.state_dict()),
                 copy.deepcopy(policy.action_net.state_dict()),
             )
-        if critic_val_loss < best_critic_val:
+        if not no_critic_bc and critic_val_loss < best_critic_val:
             best_critic_val = critic_val_loss
             best_critic_epoch = epoch
             best_critic_state = (
@@ -526,6 +706,7 @@ def main() -> None:
         "start_phase": args.start_phase,
         "random_start_prob": args.random_start_prob,
         "teacher_v2_model": teacher_v2_model,
+        "geom_teacher": bool(args.geom_teacher),
         "mounted_episodes": mounted_episodes,
         "center_reached_episodes": center_reached_episodes,
         "scored_2_episodes": scored_2_episodes,
@@ -533,6 +714,10 @@ def main() -> None:
         "opponent_pool": args.opponent_pool,
         "us_pack": args.us_pack,
         "them_pack": args.them_pack,
+        "them_pack_pool": args.them_pack_pool,
+        "frame_stack": int(args.frame_stack),
+        "no_critic_bc": no_critic_bc,
+        "max_kept_ticks": max_kept_ticks,
         "actor_train_mse": round(actor_train_mse, 6),
         "actor_val_mse": round(best_actor_val, 6),
         "best_actor_epoch": best_actor_epoch,

@@ -164,6 +164,49 @@ def pure_checks(harness: Harness) -> None:
 
     harness.check("profiling: summary and contract helpers", profile_helpers)
 
+    def v4_stacker_and_config() -> str:
+        import numpy as np
+        import train_config
+        from gym_env import OBSERVATION_DIMS, REWARD_VARIANTS, ObservationStacker
+
+        assert OBSERVATION_DIMS["v4_e2e"] == 42, OBSERVATION_DIMS
+        assert "e2e-v2" in REWARD_VARIANTS, REWARD_VARIANTS
+        stacker = ObservationStacker(4, frame_stack=3)
+        f1 = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+        f2 = np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float32)
+        s1 = stacker.reset(f1)
+        assert s1.shape == (12,) and np.allclose(s1, np.tile(f1, 3)), s1
+        s2 = stacker.push(f2)
+        assert s2.shape == (12,) and np.allclose(s2[:8], np.tile(f1, 2)) and np.allclose(s2[8:], f2), s2
+        stacker.clear()
+        s3 = stacker.push(f2)
+        assert np.allclose(s3, np.tile(f2, 3)), s3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "v4.json"
+            cfg_path.write_text(json.dumps({
+                "out": "tmp/out",
+                "obs_profile": "v4_e2e",
+                "reward": "e2e-v2",
+                "frame_stack": 4,
+                "them_pack_pool": "default,glb-2026,2027-v3",
+                "gamma": 0.997,
+                "gae_lambda": 0.95,
+                "n_steps": 1024,
+                "batch_size": 256,
+                "n_epochs": 6,
+                "lr_schedule": "cosine",
+                "lr_min": 1.5e-5,
+                "vec_norm_reward": True,
+                "critic_warmup_steps": 24576,
+            }), encoding="utf-8")
+            loaded = train_config.load_train_config(cfg_path)
+            assert loaded["obs_profile"] == "v4_e2e" and loaded["frame_stack"] == 4
+            assert loaded["gamma"] == 0.997 and loaded["vec_norm_reward"] is True
+        return "v4_e2e ObservationStacker reset/push/clear and train_config v4 fields"
+
+    harness.check("v4_e2e: ObservationStacker and train_config fields", v4_stacker_and_config)
+
     def disjoint() -> str:
         splits.assert_registry_is_disjoint()
         seen: dict[int, str] = {}
@@ -489,6 +532,83 @@ def checkpoint_checks(harness: Harness) -> None:
 
     harness.check("training: --config file semantics", config_file_semantics)
 
+    def clip_range_and_warmup_lr_config() -> str:
+        import train
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.json"
+            good.write_text(json.dumps({
+                "out": "ok-out",
+                "clip_range": 0.15,
+                "critic_warmup_lr": 3e-4,
+            }), encoding="utf-8")
+            parsed = train.build_argument_parser(train.load_train_config(good)).parse_args([])
+            assert abs(float(parsed.clip_range) - 0.15) < 1e-12
+            assert abs(float(parsed.critic_warmup_lr) - 3e-4) < 1e-12
+            for field, bad_val in (("clip_range", 0.0), ("clip_range", 1.5), ("critic_warmup_lr", 0.0), ("critic_warmup_lr", -1e-4)):
+                bad = Path(tmp) / f"bad-{field}-{bad_val}.json"
+                bad.write_text(json.dumps({field: bad_val}), encoding="utf-8")
+                try:
+                    train.load_train_config(bad)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(f"out-of-range {field}={bad_val} was accepted")
+        return "clip_range and critic_warmup_lr valid/invalid bounds verified"
+
+    harness.check("training: clip_range and critic_warmup_lr config validation", clip_range_and_warmup_lr_config)
+
+    def init_model_preserves_cosine_lr_and_clip() -> str:
+        try:
+            import gymnasium as gym
+            import numpy as np
+            from stable_baselines3 import PPO
+            import train
+        except ImportError as exc:
+            return f"skipped (missing optional dep: {exc})"
+
+        class TinyEnv(gym.Env):
+            def __init__(self):
+                super().__init__()
+                self.observation_space = gym.spaces.Box(-1.0, 1.0, shape=(8,), dtype=np.float32)
+                self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
+            def reset(self, *, seed=None, options=None):
+                return np.zeros((8,), dtype=np.float32), {}
+            def step(self, action):
+                return np.zeros((8,), dtype=np.float32), 0.0, True, False, {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_zip = Path(tmp) / "init.zip"
+            env = TinyEnv()
+            base_model = PPO("MlpPolicy", env, n_steps=16, batch_size=8, n_epochs=1, learning_rate=1.5e-4, verbose=0)
+            base_model.save(base_zip)
+
+            sched = train._build_lr_schedule(5e-5, "cosine", 5e-6)
+            assert callable(sched)
+            custom_objects = {
+                "n_steps": 16,
+                "learning_rate": sched,
+                "lr_schedule": sched,
+                "clip_range": 0.15,
+            }
+            reloaded = PPO.load(base_zip, env=env, seed=123, custom_objects=custom_objects)
+            reloaded.learning_rate = sched
+            reloaded.lr_schedule = sched
+            cr = 0.15
+            reloaded.clip_range = lambda _, v=cr: v
+            assert abs(float(reloaded.lr_schedule(1.0)) - 5e-5) < 1e-12, reloaded.lr_schedule(1.0)
+            assert abs(float(reloaded.lr_schedule(0.5)) - 2.75e-5) < 1e-12, reloaded.lr_schedule(0.5)
+            assert abs(float(reloaded.lr_schedule(0.0)) - 5e-6) < 1e-12, reloaded.lr_schedule(0.0)
+            assert abs(float(reloaded.clip_range(1.0)) - 0.15) < 1e-12, reloaded.clip_range(1.0)
+            # Verify SB3 PPO.load alone with callable learning_rate does not overwrite schedule with constant
+            pure_load = PPO.load(base_zip, env=env, seed=123, custom_objects={"learning_rate": sched, "clip_range": 0.15})
+            assert abs(float(pure_load.lr_schedule(1.0)) - 5e-5) < 1e-12, pure_load.lr_schedule(1.0)
+            assert abs(float(pure_load.lr_schedule(0.0)) - 5e-6) < 1e-12, pure_load.lr_schedule(0.0)
+            assert abs(float(pure_load.clip_range(1.0)) - 0.15) < 1e-12, pure_load.clip_range(1.0)
+        return "PPO.load preserves callable cosine lr_schedule (5e-5 -> 2.75e-5 -> 5e-6) and clip_range=0.15"
+
+    harness.check("training: PPO.load preserves cosine lr_schedule and clip_range", init_model_preserves_cosine_lr_and_clip)
+
     def worker_seed_streams() -> str:
         import train
 
@@ -517,7 +637,7 @@ def checkpoint_checks(harness: Harness) -> None:
     def initial_episode_seed_is_separate_from_sb3_seed() -> str:
         import gymnasium as gym
         import numpy as np
-        from gym_env import ScoreBlockEnv
+        from gym_env import ObservationStacker, ScoreBlockEnv
 
         def fake_env(initial_episode_seed: int | None, seed_pool: list[int]):
             env = object.__new__(ScoreBlockEnv)
@@ -528,6 +648,9 @@ def checkpoint_checks(harness: Harness) -> None:
             env._pool_idx = 0
             env._trace = False
             env._closed = False
+            env._obs_dim = 11
+            env._frame_stack = 1
+            env._stacker = ObservationStacker(11, 1)
             env.action_space = gym.spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
             env.observation_space = gym.spaces.Box(-1.0, 1.0, shape=(11,), dtype=np.float32)
             sent: list[dict[str, object]] = []

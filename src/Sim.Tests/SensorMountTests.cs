@@ -147,4 +147,91 @@ public class SensorMountTests
         // json 覆盖全部 11 路, 没有通道被遗漏或凭空多出。
         Assert.Equal(profile.Channels.Count, seen.Count);
     }
+
+    [Fact]
+    public void WheeledCombat11_DiagonalDigitalIr_TriggersAtThreeQuarterPlatformAndProjectsFullRange()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var profile = SensorProfiles.WheeledCombat11;
+        var diagIds = new[] { "diag_left_front", "diag_left_rear", "diag_right_front", "diag_right_rear" };
+        foreach (var id in diagIds)
+        {
+            Assert.Equal(1.80, profile.Channels.Single(c => c.Id == id).Range, 6);
+        }
+
+        // Helper builds a real MuJoCo v2 engine with us facing +pi/4 (diag_left_front points straight +X)
+        // and the buff block actually placed in mjData at probeX + offset.
+        double SampleDiagLeftFront(double blockOffsetMeters)
+        {
+            var usPose = new Sim.Protocol.Pose2 { X = 0.95, Y = 1.90, Th = Math.PI / 4.0 };
+            var tempUs = new Sim.Core.RobotRuntime { X = usPose.X, Y = usPose.Y, Th = usPose.Th, Role = Sim.Protocol.RoleNames.Us, Name = "us" };
+            var dLf = profile.Channels.Single(c => c.Id == "diag_left_front");
+            var (px, py, _) = Sim.Core.SensorSampler.SensorPoint(tempUs, dLf);
+            var scenario = new Sim.Protocol.Scenario
+            {
+                Id = "ir-range-check",
+                Seed = 1,
+                Physics = new Sim.Protocol.PhysicsSpec { Backend = Sim.Protocol.PhysicsSpec.Mujoco, ModelVersion = Sim.Protocol.PhysicsSpec.MujocoModelV2 },
+                Field = Sim.Protocol.FieldParams.Default with
+                {
+                    Starts = new Dictionary<string, Sim.Protocol.Pose2>
+                    {
+                        [Sim.Protocol.RoleNames.Us] = usPose,
+                        [Sim.Protocol.RoleNames.Them] = new() { X = 3.50, Y = 0.30, Th = 0.0 },
+                    },
+                },
+                Blocks =
+                [
+                    new() { Kind = Sim.Protocol.BlockKind.Buff, X = px + blockOffsetMeters, Y = py },
+                    new() { Kind = Sim.Protocol.BlockKind.Buff, X = 0.25, Y = 0.25 },
+                    new() { Kind = Sim.Protocol.BlockKind.Debuff, X = 3.55, Y = 3.55 },
+                ],
+                Vehicles = new Dictionary<string, Sim.Protocol.VehicleProfile>
+                {
+                    [Sim.Protocol.RoleNames.Us] = new() { Id = "glb-2026", Sensors = profile },
+                    [Sim.Protocol.RoleNames.Them] = new() { Id = "glb-2026", Sensors = profile },
+                },
+            };
+            using var engine = Sim.Hosting.MatchEngineHost.Create(scenario);
+            var sampler = new Sim.Core.SensorSampler(
+                engine.Field, new Sim.Core.SimParameters(), engine.Us, engine.Them,
+                engine.Blocks.ToList(), 1, () => 1, engine.PhysicsBackend);
+            sampler.SampleSensorsFor(engine.Us);
+            return engine.Us.RawSens["diag_left_front"];
+        }
+
+        // Target at 1.70m from diag_left_front probe point (within 1.80m rated range) -> triggers ON (1.0)
+        Assert.Equal(1.0, SampleDiagLeftFront(1.70));
+        // Target at 2.05m from diag_left_front probe point (beyond 1.80m * 1.10 = 1.98m cutoff) -> stays OFF (0.0)
+        Assert.Equal(0.0, SampleDiagLeftFront(2.05));
+
+        // Verify F3 debug overlay projects full 1.80m ray instead of clipping at 1.2m.
+        var overlayScenario = new Sim.Protocol.Scenario
+        {
+            Id = "ir-overlay-check",
+            Seed = 1,
+            Physics = new Sim.Protocol.PhysicsSpec { Backend = Sim.Protocol.PhysicsSpec.Mujoco, ModelVersion = Sim.Protocol.PhysicsSpec.MujocoModelV2 },
+            Field = Sim.Protocol.FieldParams.Default,
+            Blocks =
+            [
+                new() { Kind = Sim.Protocol.BlockKind.Buff, X = 2.65, Y = 1.90 },
+                new() { Kind = Sim.Protocol.BlockKind.Buff, X = 0.25, Y = 0.25 },
+                new() { Kind = Sim.Protocol.BlockKind.Debuff, X = 3.55, Y = 3.55 },
+            ],
+            Vehicles = new Dictionary<string, Sim.Protocol.VehicleProfile>
+            {
+                [Sim.Protocol.RoleNames.Us] = new() { Id = "glb-2026", Sensors = profile },
+                [Sim.Protocol.RoleNames.Them] = new() { Id = "glb-2026", Sensors = profile },
+            },
+        };
+        using var overlayEngine = Sim.Hosting.MatchEngineHost.Create(overlayScenario);
+        var snapshot = overlayEngine.CommitSnapshot();
+        var overlay = Sim.GodotShell.DebugOverlayProjection.From(snapshot, overlayEngine.Scenario.Field.PlatformHeight);
+        var projRay = overlay.Us!.Sensors.Single(s => s.ChannelId == "diag_left_front");
+        Assert.NotNull(projRay.RayEnd);
+        var dx = projRay.RayEnd!.Value.X - projRay.Origin.X;
+        var dz = projRay.RayEnd!.Value.Z - projRay.Origin.Z;
+        var rayLen = Math.Sqrt(dx * dx + dz * dz);
+        Assert.Equal(1.80, rayLen, 3);
+    }
 }

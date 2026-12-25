@@ -327,7 +327,7 @@ public class ScoreBlockRlV2Tests
         try
         {
             var stdin = new System.Text.StringBuilder();
-            stdin.Append("{\"op\":\"reset\",\"seed\":9001}\n");
+            stdin.Append("{\"op\":\"reset\",\"seed\":9002}\n");
             for (var i = 0; i < 25; i++)
             {
                 stdin.Append("{\"op\":\"step\",\"v\":0.6,\"w\":0.1}\n");
@@ -660,6 +660,351 @@ for line in sys.stdin:
         Assert.Equal(r1.RootElement.GetProperty("obs").GetRawText(), r2.RootElement.GetProperty("obs").GetRawText());
         Assert.All(s1.RootElement.GetProperty("obs").EnumerateArray(),
             e => Assert.True(double.IsFinite(e.GetDouble()) && e.GetDouble() is >= -1.0 and <= 1.0));
+    }
+
+    [Fact]
+    public void BuildObservationV4E2E_42Dim_NoClipping_RealVelocity_DebuffHazard_And_SecondBuff()
+    {
+        var scenario = LoadScenario("wushu-ring-2026.json") with
+        {
+            Vehicles = LoadScenario("wushu-ring-2026-mujoco-v2.json").Vehicles,
+        };
+        var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        var maxSpeed = engine.Us.Vehicle.MaxSpeed;
+        engine.Us.X = 2.86;   // edge dist = 0.24m (center on platform, corners near lip)
+        engine.Us.Y = 1.90;
+        engine.Us.Th = 0.0;
+        engine.Us.V = maxSpeed;   // commanded full forward
+        engine.Us.Vx = -0.10;     // actual physical velocity moving backward!
+        engine.Us.Vy = 0.05;
+        engine.Us.Omega = 0.4;
+        engine.Them.X = 2.20;
+        engine.Them.Y = 1.90;
+        engine.Them.Th = Math.PI / 2.0;
+        engine.Them.Vx = maxSpeed * 1.2 - 0.10; // relVx = 1.2 * maxSpeed (< 2*maxSpeed -> not saturated)
+        engine.Them.Vy = 0.05;
+
+        var buffIndices = new List<int>();
+        var debuffIdx = -1;
+        for (var i = 0; i < engine.Blocks.Count; i++)
+        {
+            if (engine.Blocks[i].Kind == BlockKind.Buff)
+            {
+                buffIndices.Add(i);
+                engine.Blocks[i].Out = false;
+            }
+            else if (engine.Blocks[i].Kind == BlockKind.Debuff && debuffIdx < 0)
+            {
+                debuffIdx = i;
+                engine.Blocks[i].Out = false;
+            }
+        }
+        Assert.True(buffIndices.Count >= 2 && debuffIdx >= 0);
+        // Primary buff in former clipped zone (2.95, 2.95) and closest to +X/+Y corner
+        engine.Blocks[buffIndices[0]].X = 2.95;
+        engine.Blocks[buffIndices[0]].Y = 1.90;
+        engine.Blocks[buffIndices[0]].Vx = 0.10;
+        engine.Blocks[buffIndices[0]].Vy = 0.0;
+        engine.Blocks[buffIndices[1]].X = 1.50;
+        engine.Blocks[buffIndices[1]].Y = 1.40;
+        // Put debuff straight behind primary buff along +X push normal -> high hazard
+        engine.Blocks[debuffIdx].X = 3.05;
+        engine.Blocks[debuffIdx].Y = 1.90;
+
+        var obs = ScoreBlockExhibition.BuildObservationV4E2E(
+            engine, buffIndices[0], scenario.Field.Platform, scenario.Field.MatchDuration, 60.0,
+            prevCmdV: 0.75, prevCmdW: -0.25, prevShieldActive: true);
+
+        Assert.Equal(42, obs.Length);
+        Assert.All(obs, v => Assert.True(double.IsFinite(v) && v is >= -1.0 and <= 1.0));
+        // [2..3] centered target coords (no hard clipping to 1.0 at x=2.95)
+        Assert.Equal((2.95 - 1.90) / 1.20, obs[2], 6);
+        Assert.True(obs[2] < 1.0);
+        // [4..5] actual physical velocity, NOT commanded us.V!
+        Assert.Equal(-0.10 / maxSpeed, obs[4], 6);
+        Assert.Equal(0.05 / maxSpeed, obs[5], 6);
+        // [7] signed edge dist positive inside, [8] center on platform == 1.0
+        Assert.Equal(0.24 / 1.20, obs[7], 6);
+        Assert.Equal(1.0, obs[8]);
+        Assert.True(ScoreBlockExhibition.SignedEdgeDistance(engine.Field, 0.50, 1.90) < 0.0);
+        Assert.Equal(0.0, ScoreBlockExhibition.SignedEdgeDistance(engine.Field, 0.70, 1.90), 9);
+        // [18] opponent relVx / (2*maxSpeed) does NOT saturate at 1.2*maxSpeed
+        Assert.Equal(0.60, obs[18], 6);
+        Assert.True(obs[18] < 1.0);
+        // [20..21] opponent relative heading cos/sin(pi/2)
+        Assert.Equal(0.0, obs[20], 6);
+        Assert.Equal(1.0, obs[21], 6);
+        // [26] debuff in push corridor hazard > 0.5; move debuff off-axis -> 0.0
+        Assert.True(obs[26] > 0.5, $"expected high hazard, got {obs[26]}");
+        engine.Blocks[debuffIdx].Y = 2.80;
+        var obsSafe = ScoreBlockExhibition.BuildObservationV4E2E(
+            engine, buffIndices[0], scenario.Field.Platform, scenario.Field.MatchDuration, 60.0);
+        Assert.Equal(0.0, obsSafe[26], 9);
+        // [29..30] target buff velocity
+        Assert.Equal(0.10 / maxSpeed, obs[29], 6);
+        // [31..33] second buff exposed
+        Assert.Equal(1.0, obs[33]);
+        Assert.True(obs[31] < 0.0);
+        // [39..41] prev cmd + shield echo
+        Assert.Equal(0.75, obs[39], 6);
+        Assert.Equal(-0.25, obs[40], 6);
+        Assert.Equal(1.0, obs[41]);
+        // Diagonal continuity of push normal (soft corner blend = 0.25m)
+        engine.Blocks[buffIndices[0]].X = 2.95;
+        engine.Blocks[buffIndices[0]].Y = 2.95;
+        var obsDiag = ScoreBlockExhibition.BuildObservationV4E2E(
+            engine, buffIndices[0], scenario.Field.Platform, scenario.Field.MatchDuration, 60.0);
+        Assert.Equal(Math.Sqrt(0.5), obsDiag[27], 5);
+        Assert.Equal(Math.Sqrt(0.5), obsDiag[28], 5);
+    }
+
+    [Fact]
+    public void RlEnv_V4E2E_RandomStartSurvivesDR_And_DecouplesOpponentFromDrBucket()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var scenarioPath = ScenarioPath("wushu-ring-2026-mujoco-v2.json");
+        var baseScenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var usZone = baseScenario.Field.StartZones[RoleNames.Us];
+        var req = new System.Text.StringBuilder();
+        for (var seed = 1000; seed < 1016; seed++)
+        {
+            req.Append("{\"op\":\"reset\",\"seed\":").Append(seed).Append(",\"trace\":true}\n");
+        }
+        req.Append("{\"op\":\"close\"}\n");
+
+        var lines = RunRlEnv(
+            [
+                "--scenario", scenarioPath,
+                "--obs-profile", "v4_e2e",
+                "--start-phase", "t0",
+                "--reward", "e2e-v2",
+                "--edge-shield",
+                "--dr", "mild",
+                "--dr-buckets", "16",
+                "--random-start-prob", "1.0",
+                "--opponent-pool", "builtin,aggressor,rusher,guardian",
+                "--them-pack-pool", "default,2027-v3,wedge-low",
+            ],
+            req.ToString());
+
+        var outsideStartZone = 0;
+        var oppByMod4 = new Dictionary<int, HashSet<string>>();
+        var themPacks = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < 16; i++)
+        {
+            var seed = 1000 + i;
+            using var doc = JsonDocument.Parse(lines[i]);
+            var obs = doc.RootElement.GetProperty("obs");
+            Assert.Equal(42, obs.GetArrayLength());
+            Assert.All(obs.EnumerateArray(),
+                e => Assert.True(double.IsFinite(e.GetDouble()) && e.GetDouble() is >= -1.0 and <= 1.0));
+            var info = doc.RootElement.GetProperty("info");
+            var opp = info.GetProperty("opponent_controller").GetString()!;
+            themPacks.Add(info.GetProperty("them_pack").GetString()!);
+            if (!oppByMod4.TryGetValue(seed % 4, out var set))
+            {
+                oppByMod4[seed % 4] = set = new HashSet<string>(StringComparer.Ordinal);
+            }
+            set.Add(opp);
+            var usTrace = info.GetProperty("trace").GetProperty("us");
+            var ux = usTrace.GetProperty("x").GetDouble();
+            var uy = usTrace.GetProperty("y").GetDouble();
+            if (ux < usZone.MinX || ux > usZone.MaxX || uy < usZone.MinY || uy > usZone.MaxY)
+            {
+                outsideStartZone++;
+            }
+        }
+        Assert.True(outsideStartZone >= 8, $"expected DR-safe random spawns outside StartZones[Us], got {outsideStartZone}/16");
+        Assert.True(oppByMod4.Values.Any(s => s.Count > 1), "opponent should not remain locked to seed % 4");
+        Assert.True(themPacks.Count >= 2, $"expected multiple them_pack values, got [{string.Join(", ", themPacks)}]");
+    }
+
+    [Fact]
+    public void RlEnv_V4E2E_RandomStartProb035_HasUniformMix32Avalanche()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var scenarioPath = ScenarioPath("wushu-ring-2026-mujoco-v2.json");
+        var baseScenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var usZone = baseScenario.Field.StartZones[RoleNames.Us];
+        var req = new System.Text.StringBuilder();
+        for (var seed = 1000; seed < 1030; seed++)
+        {
+            req.Append("{\"op\":\"reset\",\"seed\":").Append(seed).Append(",\"trace\":true}\n");
+        }
+        req.Append("{\"op\":\"close\"}\n");
+
+        var lines = RunRlEnv(
+            [
+                "--scenario", scenarioPath,
+                "--obs-profile", "v4_e2e",
+                "--start-phase", "t0",
+                "--reward", "e2e-v2",
+                "--dr", "mild",
+                "--dr-buckets", "32",
+                "--random-start-prob", "0.35",
+                "--opponent-pool", "builtin,aggressor,rusher,guardian,mbri",
+                "--them-pack-pool", "default,2027-v3,wedge-low",
+            ],
+            req.ToString());
+
+        var outside = 0;
+        for (var i = 0; i < 30; i++)
+        {
+            using var doc = JsonDocument.Parse(lines[i]);
+            var usTrace = doc.RootElement.GetProperty("info").GetProperty("trace").GetProperty("us");
+            var ux = usTrace.GetProperty("x").GetDouble();
+            var uy = usTrace.GetProperty("y").GetDouble();
+            if (ux < usZone.MinX || ux > usZone.MaxX || uy < usZone.MinY || uy > usZone.MaxY)
+            {
+                outside++;
+            }
+        }
+        Assert.InRange(outside, 4, 20);
+    }
+
+    [Fact]
+    public void RlEnv_E2EV2Events_MatchesCompetitionPayoffs()
+    {
+        var us = new RobotRuntime { Role = RoleNames.Us, Name = "我方" };
+        var them = new RobotRuntime { Role = RoleNames.Them, Name = "对手" };
+        var events = new[]
+        {
+            new CoreEvent
+            {
+                Seq = 1, Kind = EventKind.BlockScore, T = 1.0, Robot = us, Neutral = false, Cls = "score", Msg = "debuff",
+                Data = new { block = "减益块", points = 6, scorer = RoleNames.Them, kind = "debuff" },
+            },
+            new CoreEvent
+            {
+                Seq = 2, Kind = EventKind.Drop, T = 2.0, Robot = them, Neutral = false, Cls = "score", Msg = "them drop",
+                Data = new { role = RoleNames.Them, points = 1, scorer = RoleNames.Us },
+            },
+            new CoreEvent
+            {
+                Seq = 3, Kind = EventKind.ScoreClock, T = 12.0, Robot = us, Neutral = false, Cls = "score", Msg = "clock us",
+            },
+            new CoreEvent
+            {
+                Seq = 4, Kind = EventKind.ScoreClock, T = 22.0, Robot = them, Neutral = false, Cls = "score", Msg = "clock them",
+            },
+            new CoreEvent
+            {
+                Seq = 5, Kind = EventKind.Inactivity, T = 32.0, Robot = us, Neutral = false, Cls = "warn", Msg = "inactive",
+            },
+        };
+        var (delta, debuffPushes, themDrops, scUs, scThem, inactUs) = RlEnvCommand.EvaluateE2EV2Events(events);
+        Assert.Equal(1, debuffPushes);
+        Assert.Equal(1, themDrops);
+        Assert.Equal(1, scUs);
+        Assert.Equal(1, scThem);
+        Assert.Equal(1, inactUs);
+        // -12.0 + 2.5 + 0.8 - 0.8 - 1.5 = -11.0
+        Assert.Equal(-11.0, delta, 9);
+    }
+
+    [Fact]
+    public void RlEnv_E2EV2Remount_TriggersOnMultiTickCrossing()
+    {
+        var awaiting = true;
+        var leftPlatform = false;
+        var remountCount = 0;
+
+        // Tick 1: off platform after drop
+        Assert.False(RlEnvCommand.TryConsumeE2EV2Remount(
+            hasMountedEver: true,
+            ref awaiting, ref leftPlatform,
+            centerOnAfter: false, mountConfirmed: false,
+            usDrops: 1, ref remountCount));
+        Assert.True(leftPlatform);
+        Assert.Equal(0, remountCount);
+
+        // Tick 2: crosses edge (centerOnAfter=true, signedEdge=0.04 < 0.12 -> mountConfirmed=false)
+        Assert.False(RlEnvCommand.TryConsumeE2EV2Remount(
+            hasMountedEver: true,
+            ref awaiting, ref leftPlatform,
+            centerOnAfter: true, mountConfirmed: false,
+            usDrops: 1, ref remountCount));
+        Assert.True(awaiting);
+        Assert.True(leftPlatform);
+        Assert.Equal(0, remountCount);
+
+        // Tick 3: clears 0.12m (mountConfirmed=true) -> consumes remount once
+        Assert.True(RlEnvCommand.TryConsumeE2EV2Remount(
+            hasMountedEver: true,
+            ref awaiting, ref leftPlatform,
+            centerOnAfter: true, mountConfirmed: true,
+            usDrops: 1, ref remountCount));
+        Assert.False(awaiting);
+        Assert.False(leftPlatform);
+        Assert.Equal(1, remountCount);
+
+        // Tick 4: stays on platform -> must not double count
+        Assert.False(RlEnvCommand.TryConsumeE2EV2Remount(
+            hasMountedEver: true,
+            ref awaiting, ref leftPlatform,
+            centerOnAfter: true, mountConfirmed: true,
+            usDrops: 1, ref remountCount));
+        Assert.Equal(1, remountCount);
+    }
+
+    [Fact]
+    public void RlEnv_TargetLastContactRole_PreservesScoreTimeSnapshotInT0Only()
+    {
+        // Multi-buff t0 mode keeps scoring snapshot even if "them" later touches the scored block off-stage.
+        Assert.Equal("us", RlEnvCommand.ResolveTargetLastContactRole(
+            RlEnvCommand.StartPhaseT0,
+            targetBlockScores: 1,
+            targetIndex: 0,
+            lastScoredTargetIndex: 0,
+            lastScoredContactRole: "us",
+            currentBlockLastContactRole: "them"));
+        // Different target index falls back to current block contact role.
+        Assert.Equal("them", RlEnvCommand.ResolveTargetLastContactRole(
+            RlEnvCommand.StartPhaseT0,
+            targetBlockScores: 1,
+            targetIndex: 1,
+            lastScoredTargetIndex: 0,
+            lastScoredContactRole: "us",
+            currentBlockLastContactRole: "them"));
+        // Legacy score_block phase stays unchanged (reads current contact role directly).
+        Assert.Equal("them", RlEnvCommand.ResolveTargetLastContactRole(
+            RlEnvCommand.StartPhaseScoreBlock,
+            targetBlockScores: 1,
+            targetIndex: 0,
+            lastScoredTargetIndex: 0,
+            lastScoredContactRole: "us",
+            currentBlockLastContactRole: "them"));
+    }
+
+    [Fact]
+    public void ExhibitionSession_E2E_PopulatesV4Observation_WithoutBreakingV3()
+    {
+        var scenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        var session = ScoreBlockExhibition.ExhibitionSession.CreateFromT0(engine);
+        var obsBefore = session.BuildObservation(engine);
+        Assert.NotNull(obsBefore.RlObservationV3E2E);
+        Assert.Equal(32, obsBefore.RlObservationV3E2E!.Length);
+        Assert.NotNull(obsBefore.RlObservationV4E2E);
+        Assert.Equal(42, obsBefore.RlObservationV4E2E!.Length);
+        Assert.Equal(0.0, obsBefore.RlObservationV4E2E[39], 9);
+        Assert.Equal(0.0, obsBefore.RlObservationV4E2E[40], 9);
+        Assert.Equal(0.0, obsBefore.RlObservationV4E2E[41], 9);
+
+        var resolved = session.ResolveAction(engine, new RobotAction
+        {
+            V = 0.6,
+            W = -0.3,
+            ActionSpace = RobotActionSpaces.NormalizedV2,
+            EdgeShield = true,
+        });
+        Assert.Null(resolved.ActionSpace);
+        var obsAfter = session.BuildObservation(engine);
+        Assert.Equal(32, obsAfter.RlObservationV3E2E!.Length);
+        Assert.Equal(0.6, obsAfter.RlObservationV4E2E![39], 6);
+        Assert.Equal(-0.3, obsAfter.RlObservationV4E2E[40], 6);
     }
 
     private static string[] RunRlEnv(string[] args, string stdinText)

@@ -24,18 +24,21 @@ from pathlib import Path
 TRAIN_CONFIG_FIELDS = (
     "steps", "out", "train_seed", "n_envs", "dotnet", "cli_dll", "scenario",
     "reward", "checkpoint_interval",
-    "obs_profile", "edge_shield", "opponent_pool", "us_pack", "them_pack",
+    "obs_profile", "edge_shield", "opponent_pool", "us_pack", "them_pack", "them_pack_pool",
     "dr", "dr_buckets",
-    "start_phase", "random_start_prob",
+    "start_phase", "random_start_prob", "frame_stack",
     "init_model", "net_arch", "ent_coef", "max_policy_ticks",
-    "learning_rate", "target_kl",
+    "learning_rate", "lr_schedule", "lr_min", "target_kl", "clip_range",
+    "gamma", "gae_lambda", "n_steps", "batch_size", "n_epochs",
+    "vec_norm_reward", "critic_warmup_steps", "critic_warmup_lr",
 )
 
 #: 与 train.py --reward 的 choices 保持一致 (argparse 不校验默认值, 这里显式校验)。
-REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1")
-OBS_PROFILE_CHOICES = ("v1", "v2", "v3_e2e")
+REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1", "e2e-v2")
+OBS_PROFILE_CHOICES = ("v1", "v2", "v3_e2e", "v4_e2e")
 START_PHASE_CHOICES = ("score_block", "t0")
 DR_CHOICES = ("off", "mild", "heavy", "mixed")
+LR_SCHEDULE_CHOICES = ("constant", "cosine", "linear")
 
 #: 冻结的历史默认值 (单环境 PPO 档), 与 train.py 原常量同值。
 TRAIN_SEED = 20260925
@@ -44,11 +47,13 @@ DEFAULT_STEPS = 500_000
 DEFAULT_CLI_DLL = "src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll"
 DEFAULT_SCENARIO = "scenarios/wushu-ring-2026-mujoco.json"
 
-_INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_policy_ticks", "dr_buckets")
-_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile", "dr", "start_phase")
-_OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "init_model", "net_arch")
-_BOOL_FIELDS = ("edge_shield",)
-_OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "target_kl", "random_start_prob")
+_INT_FIELDS = ("steps", "train_seed", "n_envs", "checkpoint_interval", "max_policy_ticks", "dr_buckets",
+               "frame_stack", "critic_warmup_steps")
+_OPT_INT_FIELDS = ("n_steps", "batch_size", "n_epochs")
+_STR_FIELDS = ("out", "cli_dll", "scenario", "reward", "obs_profile", "dr", "start_phase", "lr_schedule")
+_OPT_STR_FIELDS = ("dotnet", "opponent_pool", "us_pack", "them_pack", "them_pack_pool", "init_model", "net_arch")
+_BOOL_FIELDS = ("edge_shield", "vec_norm_reward")
+_OPT_FLOAT_FIELDS = ("ent_coef", "learning_rate", "lr_min", "target_kl", "clip_range", "critic_warmup_lr", "random_start_prob", "gamma", "gae_lambda")
 
 
 def load_train_config(path: Path) -> dict[str, object]:
@@ -74,6 +79,9 @@ def load_train_config(path: Path) -> dict[str, object]:
             # JSON 的 true/false 在 Python 里也是 int, 必须排除。
             if isinstance(raw, bool) or not isinstance(raw, int):
                 raise ValueError(f"字段 {field!r} 必须是整数, 收到 {type(raw).__name__}")
+        elif field in _OPT_INT_FIELDS:
+            if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+                raise ValueError(f"字段 {field!r} 必须是整数或 null, 收到 {type(raw).__name__}")
         elif field in _STR_FIELDS:
             if not isinstance(raw, str) or not raw.strip():
                 raise ValueError(f"字段 {field!r} 必须是非空字符串")
@@ -107,6 +115,31 @@ def load_train_config(path: Path) -> dict[str, object]:
     rsp = values.get("random_start_prob")
     if rsp is not None and not (0.0 <= float(rsp) <= 1.0):
         raise ValueError("字段 'random_start_prob' 必须在 [0, 1] 之间")
+    fs = values.get("frame_stack")
+    if fs is not None and fs < 1:
+        raise ValueError("字段 'frame_stack' 必须 >= 1")
+    cw = values.get("critic_warmup_steps")
+    if cw is not None and cw < 0:
+        raise ValueError("字段 'critic_warmup_steps' 不能为负数")
+    lr_sched = values.get("lr_schedule")
+    if lr_sched is not None and lr_sched not in LR_SCHEDULE_CHOICES:
+        raise ValueError(f"字段 'lr_schedule' 必须是 {', '.join(LR_SCHEDULE_CHOICES)} 之一, 收到 {lr_sched!r}")
+    for key in ("n_steps", "batch_size", "n_epochs"):
+        val = values.get(key)
+        if val is not None and val < 1:
+            raise ValueError(f"字段 {key!r} 必须 >= 1")
+    gamma = values.get("gamma")
+    if gamma is not None and not (0.0 < float(gamma) <= 1.0):
+        raise ValueError("字段 'gamma' 必须在 (0, 1] 之间")
+    gae = values.get("gae_lambda")
+    if gae is not None and not (0.0 <= float(gae) <= 1.0):
+        raise ValueError("字段 'gae_lambda' 必须在 [0, 1] 之间")
+    cr = values.get("clip_range")
+    if cr is not None and not (0.0 < float(cr) <= 1.0):
+        raise ValueError("字段 'clip_range' 必须在 (0, 1] 之间")
+    cw_lr = values.get("critic_warmup_lr")
+    if cw_lr is not None and not (float(cw_lr) > 0.0):
+        raise ValueError("字段 'critic_warmup_lr' 必须 > 0")
     return values
 
 
@@ -146,6 +179,10 @@ def build_argument_parser(config: dict[str, object] | None = None) -> argparse.A
                         help="optional vehicle collision pack id for us")
     parser.add_argument("--them-pack", default=values.get("them_pack"),
                         help="optional vehicle collision pack id for them")
+    parser.add_argument("--them-pack-pool", default=values.get("them_pack_pool"),
+                        help="comma-separated collision pack pool for them (default/none = legacy body)")
+    parser.add_argument("--frame-stack", type=int, default=values.get("frame_stack", 1),
+                        help="number of consecutive observation frames to stack (default: 1)")
     parser.add_argument("--dr", default=values.get("dr", "off"),
                         choices=list(DR_CHOICES),
                         help="domain randomization mode: off|mild|heavy|mixed")
@@ -167,6 +204,32 @@ def build_argument_parser(config: dict[str, object] | None = None) -> argparse.A
                         help="max policy ticks per training episode before truncation (default: 2400)")
     parser.add_argument("--learning-rate", type=float, default=values.get("learning_rate"),
                         help="optional PPO learning rate override")
+    parser.add_argument("--lr-schedule", default=values.get("lr_schedule", "constant"),
+                        choices=list(LR_SCHEDULE_CHOICES),
+                        help="learning rate schedule: constant (default) | cosine | linear")
+    parser.add_argument("--lr-min", type=float, default=values.get("lr_min"),
+                        help="minimum learning rate for cosine/linear decay")
     parser.add_argument("--target-kl", type=float, default=values.get("target_kl"),
                         help="optional PPO target KL early-stop threshold")
+    parser.add_argument("--clip-range", type=float, default=values.get("clip_range"),
+                        help="optional PPO clip_range override in (0, 1]")
+    parser.add_argument("--gamma", type=float, default=values.get("gamma"),
+                        help="optional PPO discount factor override")
+    parser.add_argument("--gae-lambda", type=float, default=values.get("gae_lambda"),
+                        help="optional PPO GAE lambda override")
+    parser.add_argument("--n-steps", type=int, default=values.get("n_steps"),
+                        help="optional per-env rollout steps override (bypasses 2048/n_envs default)")
+    parser.add_argument("--batch-size", type=int, default=values.get("batch_size"),
+                        help="optional PPO minibatch size override")
+    parser.add_argument("--n-epochs", type=int, default=values.get("n_epochs"),
+                        help="optional PPO epoch count override")
+    parser.add_argument("--vec-norm-reward", action="store_true",
+                        default=bool(values.get("vec_norm_reward", False)),
+                        help="wrap env with VecNormalize(norm_obs=False, norm_reward=True)")
+    parser.add_argument("--critic-warmup-steps", type=int,
+                        default=values.get("critic_warmup_steps", 0),
+                        help="optional steps to train only critic (actor frozen) before PPO updates")
+    parser.add_argument("--critic-warmup-lr", type=float,
+                        default=values.get("critic_warmup_lr"),
+                        help="optional constant learning rate for frozen-actor critic warmup")
     return parser

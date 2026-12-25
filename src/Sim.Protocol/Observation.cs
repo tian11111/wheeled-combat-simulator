@@ -105,6 +105,14 @@ public sealed record Observation : IProtocolMessage
     /// </summary>
     public double[]? RlObservationV3E2E { get; init; }
 
+    /// <summary>
+    /// t=0 端到端展演路径专用的 42 维 v4_e2e RL 观测（居中坐标、真实车体系物理速度、
+    /// 连续有符号台沿距离、中心在台标志、减益走廊危险度、第二增益块、目标块速度、
+    /// 放大登台向量与上一拍指令/护盾反馈）。
+    /// 加性字段: null 时不序列化，既有 v1/v2/v3_e2e 与普通 match/rl-env 线格式字节不变。
+    /// </summary>
+    public double[]? RlObservationV4E2E { get; init; }
+
     public IEnumerable<string> Validate()
     {
         if (string.IsNullOrWhiteSpace(Version))
@@ -186,6 +194,18 @@ public sealed record Observation : IProtocolMessage
                 if (!double.IsFinite(RlObservationV3E2E[i]))
                 {
                     yield return $"observation: rlObservationV3E2E[{i}] must be finite.";
+                    break;
+                }
+            }
+        }
+
+        if (RlObservationV4E2E is not null)
+        {
+            for (var i = 0; i < RlObservationV4E2E.Length; i++)
+            {
+                if (!double.IsFinite(RlObservationV4E2E[i]))
+                {
+                    yield return $"observation: rlObservationV4E2E[{i}] must be finite.";
                     break;
                 }
             }

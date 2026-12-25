@@ -76,7 +76,14 @@ SCORE_BLOCK_RL_DIR = REPO_ROOT / "controllers" / "score_block_rl"
 OBSERVATION_SIZE = 11
 OBSERVATION_SIZE_V2 = 26
 OBSERVATION_SIZE_V3_E2E = 32
-OBS_PROFILES = {"v1": OBSERVATION_SIZE, "v2": OBSERVATION_SIZE_V2, "v3_e2e": OBSERVATION_SIZE_V3_E2E}
+OBSERVATION_SIZE_V4_E2E = 42
+SUPPORTED_V4_STACKS = (1, 2, 4, 8)
+OBS_PROFILES = {
+    "v1": OBSERVATION_SIZE,
+    "v2": OBSERVATION_SIZE_V2,
+    "v3_e2e": OBSERVATION_SIZE_V3_E2E,
+    "v4_e2e": OBSERVATION_SIZE_V4_E2E,
+}
 ACTION_SPACE_NORMALIZED_V2 = "normalized_v2"
 ACTION_SIZE = 2
 
@@ -199,24 +206,38 @@ class _ContractProbe:
 class ScoreBlockContract:
     """Python 侧契约唯一入口：解析/校验与动作映射都来自 score_block_rl。"""
 
-    def __init__(self, gym_env, artifacts, obs_profile: str = "v1"):
+    def __init__(self, gym_env, artifacts, obs_profile: str = "v1", frame_stack: int = 1):
         if obs_profile not in OBS_PROFILES:
             raise ModelError(f"unsupported obs_profile {obs_profile!r}; expected one of {sorted(OBS_PROFILES)}")
+        if frame_stack < 1:
+            raise ModelError(f"unsupported frame_stack {frame_stack!r}; expected >= 1")
         self._gym_env = gym_env
         self._artifacts = artifacts
         self.obs_profile = obs_profile
+        self.frame_stack = int(frame_stack)
         self.observation_size = OBS_PROFILES[obs_profile]
         self.action_size = ACTION_SIZE
         box = gym_env.gym.spaces.Box(low=-1.0, high=1.0, shape=(self.observation_size,),
                                      dtype=gym_env.np.float32)
         self._probe = _ContractProbe(box, obs_profile=obs_profile)
+        self._stacker = gym_env.ObservationStacker(self.observation_size, self.frame_stack)
 
     @classmethod
-    def load(cls, obs_profile: str = "v1") -> "ScoreBlockContract":
-        return cls(_load_module("gym_env"), _load_module("train_artifacts"), obs_profile=obs_profile)
+    def load(cls, obs_profile: str = "v1", frame_stack: int = 1) -> "ScoreBlockContract":
+        return cls(_load_module("gym_env"), _load_module("train_artifacts"),
+                   obs_profile=obs_profile, frame_stack=frame_stack)
 
-    def with_profile(self, obs_profile: str) -> "ScoreBlockContract":
-        return ScoreBlockContract(self._gym_env, self._artifacts, obs_profile=obs_profile)
+    def with_profile(self, obs_profile: str, frame_stack: int = 1) -> "ScoreBlockContract":
+        return ScoreBlockContract(self._gym_env, self._artifacts,
+                                  obs_profile=obs_profile, frame_stack=frame_stack)
+
+    def reset_stack(self) -> None:
+        self._stacker.clear()
+
+    def stack_observation(self, single_frame_obs, *, reset_needed: bool = False):
+        if reset_needed:
+            return self._stacker.reset(single_frame_obs)
+        return self._stacker.push(single_frame_obs)
 
     @property
     def numpy(self):
@@ -332,7 +353,7 @@ def load_sb3_policy(
     checkpoint: Path,
     contract: ScoreBlockContract,
     requested_profile: str = "auto",
-) -> tuple[Sb3Policy, str]:
+) -> tuple[Sb3Policy, str, int]:
     """加载 checkpoint 并执行维度硬门（零 stdout，失败即 ModelError）。"""
     try:
         import torch  # noqa: PLC0415 —— 仅真模式需要 torch
@@ -351,6 +372,8 @@ def load_sb3_policy(
         raise ModelError(f"failed to load {checkpoint}: {type(exc).__name__}: {exc}") from exc
 
     shape = tuple(int(v) for v in getattr(model.observation_space, "shape", ()) or ())
+    resolved_stack = 1
+    v4_shapes = {OBSERVATION_SIZE_V4_E2E * k: k for k in SUPPORTED_V4_STACKS}
     if requested_profile == "auto":
         if shape == (OBSERVATION_SIZE,):
             resolved_profile = "v1"
@@ -358,33 +381,49 @@ def load_sb3_policy(
             resolved_profile = "v2"
         elif shape == (OBSERVATION_SIZE_V3_E2E,):
             resolved_profile = "v3_e2e"
+        elif len(shape) == 1 and shape[0] in v4_shapes:
+            resolved_profile = "v4_e2e"
+            resolved_stack = v4_shapes[shape[0]]
         else:
             raise ModelError(
                 f"{checkpoint.name}: observation shape {shape} is incompatible; expected "
-                f"{(OBSERVATION_SIZE,)}, {(OBSERVATION_SIZE_V2,)} or {(OBSERVATION_SIZE_V3_E2E,)}. "
+                f"{(OBSERVATION_SIZE,)}, {(OBSERVATION_SIZE_V2,)}, {(OBSERVATION_SIZE_V3_E2E,)}, "
+                f"or v4_e2e stacked shapes {[((OBSERVATION_SIZE_V4_E2E * k),) for k in SUPPORTED_V4_STACKS]}. "
                 "Models trained with the previous 9-value observation must be retrained "
                 "(controllers/score_block_rl/evaluate.py, .trellis/spec/sim/index.md).")
     else:
         if requested_profile not in OBS_PROFILES:
             raise ModelError(f"unsupported --obs-profile {requested_profile!r}")
-        expected = (OBS_PROFILES[requested_profile],)
-        if shape != expected:
-            raise ModelError(
-                f"{checkpoint.name}: observation shape {shape} is incompatible with "
-                f"--obs-profile {requested_profile}; expected {expected}. Models trained with "
-                "a different observation dimension must be retrained.")
-        resolved_profile = requested_profile
+        if requested_profile == "v4_e2e" and len(shape) == 1 and shape[0] in v4_shapes:
+            resolved_profile = "v4_e2e"
+            resolved_stack = v4_shapes[shape[0]]
+        else:
+            expected = (OBS_PROFILES[requested_profile],)
+            if shape != expected:
+                raise ModelError(
+                    f"{checkpoint.name}: observation shape {shape} is incompatible with "
+                    f"--obs-profile {requested_profile}; expected {expected}. Models trained with "
+                    "a different observation dimension must be retrained.")
+            resolved_profile = requested_profile
     action_shape = tuple(int(v) for v in getattr(model.action_space, "shape", ()) or ())
     if action_shape != (ACTION_SIZE,):
         raise ModelError(
             f"{checkpoint.name}: action shape {action_shape} is incompatible; expected "
             f"{(ACTION_SIZE,)} (Box(-1, 1, (2,), float32), gym_env.py:83).")
     sha = contract.artifacts.sha256_file(checkpoint)
-    return Sb3Policy(model, checkpoint, sha, contract.numpy), resolved_profile
+    return Sb3Policy(model, checkpoint, sha, contract.numpy), resolved_profile, resolved_stack
 
 
 def _carrier_of(frame: dict[str, Any], obs_profile: str = "v1") -> tuple[str | None, Any]:
     """返回 (载体名, 原始数组)；无合法载体 → (None, None)。"""
+    if obs_profile == "v4_e2e":
+        if "rlObservationV4E2E" in frame:
+            return "rlObservationV4E2E", frame["rlObservationV4E2E"]
+        if frame.get("type") in ("reset", "step") and "obs" in frame:
+            return "obs", frame["obs"]
+        if "rlObservation" in frame or "rlObservationV2" in frame or "rlObservationV3E2E" in frame:
+            return "rlObservation_missing_v4_e2e", None
+        return None, None
     if obs_profile == "v3_e2e":
         if "rlObservationV3E2E" in frame:
             return "rlObservationV3E2E", frame["rlObservationV3E2E"]
@@ -455,6 +494,8 @@ def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) ->
     """逐帧服务，直到 stdin EOF。返回统计（json 行数恒等于输入行数）。"""
     stats = {"frames": 0, "answered": 0, "zero": 0, "faults": 0}
     pre_handoff_noted = False
+    last_tick: int | None = None
+    reset_stack_needed = True
     for raw in sys.stdin:
         stats["frames"] += 1
         index = stats["frames"]
@@ -462,6 +503,8 @@ def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) ->
         request_id: Any = None
         observation = None
         reason: str | None = None
+        frame_tick: int | None = None
+        is_reset_msg = False
 
         if not text:
             reason = "empty line"
@@ -473,15 +516,23 @@ def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) ->
                 reason = f"bad json: {exc}"
             if isinstance(frame, dict):
                 request_id = _echoable_request_id(frame)
+                is_reset_msg = frame.get("type") == "reset"
+                raw_tick = frame.get("tick")
+                if isinstance(raw_tick, int) and not isinstance(raw_tick, bool):
+                    frame_tick = raw_tick
                 carrier, raw_obs = _carrier_of(frame, contract.obs_profile)
                 if carrier is None:
                     # 预检残帧 / 预推进期间的帧：合法帧，只是还没有 RL 观测。
                     reason = "no rlObservation (pre-handoff frame)"
                     stats["zero"] += 1
+                    reset_stack_needed = True
+                    last_tick = None
                 elif carrier == "rlObservation_missing_v2":
                     reason = "missing rlObservationV2 for 26-dim v2 policy (host sent 11-dim rlObservation only)"
                 elif carrier == "rlObservation_missing_v3_e2e":
                     reason = "missing rlObservationV3E2E for 32-dim v3_e2e policy"
+                elif carrier == "rlObservation_missing_v4_e2e":
+                    reason = "missing rlObservationV4E2E for 42-dim v4_e2e policy"
                 else:
                     try:
                         observation = contract.parse_observation(raw_obs)
@@ -496,15 +547,22 @@ def serve(policy, contract: ScoreBlockContract, *, edge_shield: bool = False) ->
         active_edge_shield: bool | None = None
         if observation is not None:
             try:
-                action = policy.act(observation)
+                tick_rewound = (frame_tick is not None and last_tick is not None and frame_tick <= last_tick)
+                stacked_obs = contract.stack_observation(
+                    observation, reset_needed=(reset_stack_needed or is_reset_msg or tick_rewound))
+                reset_stack_needed = False
+                if frame_tick is not None:
+                    last_tick = frame_tick
+                action = policy.act(stacked_obs)
                 v, w = contract.action_to_vw(action)
-                active_action_space = ACTION_SPACE_NORMALIZED_V2 if contract.obs_profile in ("v2", "v3_e2e") else None
+                active_action_space = ACTION_SPACE_NORMALIZED_V2 if contract.obs_profile in ("v2", "v3_e2e", "v4_e2e") else None
                 active_edge_shield = True if edge_shield else None
             except Exception as exc:
                 reason = f"policy failed: {type(exc).__name__}: {exc}"
                 v, w = 0.0, 0.0
         else:
             v, w = 0.0, 0.0
+            reset_stack_needed = True
 
         if reason is None:
             stats["answered"] += 1
@@ -549,8 +607,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="SB3 checkpoint .zip, or a directory containing "
                              "ppo_score_block.zip / checkpoints/rl_model_*_steps.zip. "
                              "Required in real mode.")
-    parser.add_argument("--obs-profile", default="auto", choices=("auto", "v1", "v2", "v3_e2e"),
-                        help="observation contract: auto detects (11,) vs (26,) vs (32,) from checkpoint; "
+    parser.add_argument("--obs-profile", default="auto", choices=("auto", "v1", "v2", "v3_e2e", "v4_e2e"),
+                        help="observation contract: auto detects (11,) / (26,) / (32,) / (42*k,) from checkpoint; "
                              "stub defaults to v1 when auto.")
     shield_group = parser.add_mutually_exclusive_group()
     shield_group.add_argument("--edge-shield", dest="edge_shield", action="store_true", default=None,
@@ -576,7 +634,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stub:
         resolved_profile = "v1" if args.obs_profile == "auto" else args.obs_profile
-        contract = base_contract.with_profile(resolved_profile)
+        resolved_stack = 1
+        contract = base_contract.with_profile(resolved_profile, frame_stack=resolved_stack)
         policy = StubPolicy(contract.numpy)
     else:
         try:
@@ -586,17 +645,18 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_USAGE
         _err(f"{TAG} checkpoint resolved ({how}): {checkpoint}")
         try:
-            policy, resolved_profile = load_sb3_policy(
+            policy, resolved_profile, resolved_stack = load_sb3_policy(
                 checkpoint, base_contract, requested_profile=args.obs_profile)
         except ModelError as exc:
             _err(f"{TAG} fatal: {exc}")
             return EXIT_MODEL
-        contract = base_contract.with_profile(resolved_profile)
+        contract = base_contract.with_profile(resolved_profile, frame_stack=resolved_stack)
 
-    effective_edge_shield = (resolved_profile in ("v2", "v3_e2e")) if args.edge_shield is None else bool(args.edge_shield)
-    action_space_label = ACTION_SPACE_NORMALIZED_V2 if resolved_profile in ("v2", "v3_e2e") else "legacy_physical"
+    effective_edge_shield = (resolved_profile in ("v2", "v3_e2e", "v4_e2e")) if args.edge_shield is None else bool(args.edge_shield)
+    action_space_label = ACTION_SPACE_NORMALIZED_V2 if resolved_profile in ("v2", "v3_e2e", "v4_e2e") else "legacy_physical"
     _err(f"{TAG} contract=controllers/score_block_rl/gym_env.py "
-         f"profile={resolved_profile} observation={contract.observation_size} action={contract.action_size} "
+         f"profile={resolved_profile} observation={contract.observation_size} "
+         f"frame_stack={contract.frame_stack} action={contract.action_size} "
          f"action_space={action_space_label} edge_shield={effective_edge_shield} "
          f"stdout=jsonl flush=per-frame")
     _err(f"{TAG} {policy.identity_line()}")

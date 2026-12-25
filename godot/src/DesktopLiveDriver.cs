@@ -456,7 +456,7 @@ public sealed class DesktopLiveDriver : IDisposable
         }
         if (!bridge.IsRunning)
         {
-            return ScoreBlockExhibition.ResolveExhibitionAction(
+            return _exhibitionSession.ResolveAction(
                 _engine!,
                 bridge.Decide(_exhibitionSession.BuildObservation(_engine!)));
         }
@@ -464,7 +464,7 @@ public sealed class DesktopLiveDriver : IDisposable
         {
             return null;
         }
-        return ScoreBlockExhibition.ResolveExhibitionAction(
+        return _exhibitionSession.ResolveAction(
             _engine!,
             bridge.Decide(_exhibitionSession.BuildObservation(_engine!)));
     }

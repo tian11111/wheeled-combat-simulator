@@ -619,6 +619,58 @@ def test_v3_e2e_contract_and_real_mode() -> None:
     print("OK v3_e2e contract + stub + real mode (auto-detect 32-dim)")
 
 
+def test_v4_e2e_stacked_contract_and_real_mode() -> None:
+    contract_v4 = runner.ScoreBlockContract.load("v4_e2e", frame_stack=4)
+    np = contract_v4.numpy
+    check(contract_v4.observation_size == 42 and contract_v4.frame_stack == 4, (contract_v4.observation_size, contract_v4.frame_stack))
+    obs42_a = [float((i - 21) / 42.0) for i in range(42)]
+    obs42_b = [float((21 - i) / 42.0) for i in range(42)]
+    obs32 = obs42_a[:32]
+    stream = (
+        json.dumps({"requestId": 1, "tick": 10, "rlObservationV4E2E": obs42_a}) + "\n"
+        + json.dumps({"requestId": 2, "tick": 11, "rlObservationV4E2E": obs42_b}) + "\n"
+        + json.dumps({"requestId": 3, "tick": 0, "rlObservationV4E2E": obs42_b}) + "\n"
+        + json.dumps({"requestId": 4, "tick": 1, "rlObservationV3E2E": obs32}) + "\n"
+    )
+    stub_res = run_runner(["--stub", "--obs-profile", "v4_e2e"], stream)
+    check(stub_res.returncode == 0, stub_res.stderr)
+    acts = [parse_action(line) for line in stub_res.stdout.splitlines()]
+    check(len(acts) == 4, acts)
+    check(acts[0]["actionSpace"] == "normalized_v2" and acts[0]["edgeShield"] is True, acts[0])
+    check(acts[3]["v"] == 0.0 and acts[3]["w"] == 0.0 and "missing rlObservationV4E2E" in stub_res.stderr, (acts[3], stub_res.stderr))
+
+    try:
+        import torch  # noqa: F401
+        from stable_baselines3 import PPO
+    except ImportError as exc:
+        SKIPS.append(f"v4_e2e real-mode skipped: torch/stable-baselines3 unavailable ({exc})")
+        return
+
+    with tempfile.TemporaryDirectory() as work:
+        m168 = Path(work) / "ppo_168.zip"
+        make_tiny_ppo(m168, 168)
+        model = PPO.load(str(m168), device="cpu")
+        # Frame 1 (tick 10): stack = [a, a, a, a]
+        s1 = np.tile(np.asarray(obs42_a, np.float32), 4)
+        # Frame 2 (tick 11): stack = [a, a, a, b]
+        s2 = np.concatenate([np.tile(np.asarray(obs42_a, np.float32), 3), np.asarray(obs42_b, np.float32)])
+        # Frame 3 (tick 0 <= 11): stack MUST reset to [b, b, b, b]
+        s3 = np.tile(np.asarray(obs42_b, np.float32), 4)
+        expected = [contract_v4.action_to_vw(model.predict(s, deterministic=True)[0]) for s in (s1, s2, s3)]
+        real_in = (
+            json.dumps({"requestId": 1, "tick": 10, "rlObservationV4E2E": obs42_a}) + "\n"
+            + json.dumps({"requestId": 2, "tick": 11, "rlObservationV4E2E": obs42_b}) + "\n"
+            + json.dumps({"requestId": 3, "tick": 0, "rlObservationV4E2E": obs42_b}) + "\n"
+        )
+        res = run_runner(["--checkpoint", str(m168)], real_in)
+        check(res.returncode == 0, res.stderr)
+        real_acts = [parse_action(line) for line in res.stdout.splitlines()]
+        check("profile=v4_e2e" in res.stderr and "frame_stack=4" in res.stderr, res.stderr)
+        for act, (ev, ew) in zip(real_acts, expected):
+            check(abs(act["v"] - ev) < 1e-6 and abs(act["w"] - ew) < 1e-6, (act, (ev, ew)))
+    print("OK v4_e2e stacked contract + stub + real mode (auto-detect 168-dim + tick rewind flush)")
+
+
 TESTS = (
     ("cli contract", test_cli_contract),
     ("contract unit", test_contract_unit),
@@ -631,6 +683,7 @@ TESTS = (
     ("v2 real mode", test_v2_real_mode),
     ("v2 rl-env cross-language", test_v2_rl_env_cross_language),
     ("v3_e2e contract and real mode", test_v3_e2e_contract_and_real_mode),
+    ("v4_e2e stacked contract and real mode", test_v4_e2e_stacked_contract_and_real_mode),
 )
 
 

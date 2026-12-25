@@ -179,6 +179,18 @@ def summarize(rows: list[dict]) -> dict:
         "final_score_us_sum": sum(row["final_score_us"] for row in rows),
         "final_score_them_sum": sum(row["final_score_them"] for row in rows),
         "ambiguous_attribution_episodes": sum(row["attribution_ambiguous"] for row in rows),
+        "two_buff_episodes": sum(row["locked_target_us_block_scores"] >= 2 for row in rows),
+        "zero_buff_episodes": sum(row["locked_target_us_block_scores"] == 0 for row in rows),
+        "timeout_episodes": sum(row["policy_ticks"] >= MAX_POLICY_TICKS for row in rows),
+        "net_score_margin": (
+            sum(row["final_score_us"] for row in rows)
+            - sum(row["final_score_them"] for row in rows)
+        ),
+        "remount_rate": (
+            round(sum(int(row.get("remount_count", 0)) for row in rows)
+                  / sum(row["us_drops"] for row in rows), 4)
+            if sum(row["us_drops"] for row in rows) > 0 else 1.0
+        ),
     }
 
 
@@ -235,11 +247,26 @@ def ranking_key(report: dict) -> tuple:
     )
 
 
-def select_candidate(reports: list[dict]) -> dict:
+def ranking_key_v4(report: dict) -> tuple:
+    """v4_e2e ranking: net score, 2-buff clears, debuffs, timeouts, drops, shields, steps."""
+    s = report["policy_summary"]
+    return (
+        -float(s.get("net_score_margin", s["final_score_us_sum"] - s["final_score_them_sum"])),
+        -int(s.get("two_buff_episodes", 0)),
+        int(s.get("total_us_debuff_pushes", 0)),
+        int(s.get("timeout_episodes", 0)),
+        int(s["total_us_drops"]),
+        int(s.get("total_edge_shield_triggers", 0)),
+        -int(report["training_steps"]),
+    )
+
+
+def select_candidate(reports: list[dict], gate_profile: str = "legacy") -> dict:
     eligible = [report for report in reports
                 if report["gate"]["gate_passed"] and report["gate"]["traceability_ok"]]
     eligible_paths = {report["path"] for report in eligible}
-    ranked = sorted(eligible, key=ranking_key)
+    key_fn = ranking_key_v4 if gate_profile == "v4_e2e" else ranking_key
+    ranked = sorted(eligible, key=key_fn)
     ranked_manifest = [{
         "filename": report["filename"],
         "path": report["path"],
@@ -248,7 +275,7 @@ def select_candidate(reports: list[dict]) -> dict:
         "total_locked_target_us_block_scores":
             report["policy_summary"]["total_locked_target_us_block_scores"],
         "total_us_drops": report["policy_summary"]["total_us_drops"],
-        "ranking_key": list(ranking_key(report)),
+        "ranking_key": list(key_fn(report)),
     } for report in ranked]
     rejected = [{
         "filename": report["filename"],
@@ -478,10 +505,15 @@ def main() -> None:
     parser.add_argument("--cli-dll", default="src/Sim.Cli/bin/Debug/net8.0/Sim.Cli.dll")
     parser.add_argument("--scenario", default="scenarios/wushu-ring-2026-mujoco.json")
     parser.add_argument("--obs-profile", default="v1", choices=sorted(OBSERVATION_DIMS.keys()))
+    parser.add_argument("--frame-stack", type=int, default=None,
+                        help="optional frame stack count; omitted infers from checkpoint obs shape")
+    parser.add_argument("--gate-profile", default="legacy", choices=("legacy", "v4_e2e"),
+                        help="candidate ranking profile: legacy (default) or v4_e2e")
     parser.add_argument("--edge-shield", action="store_true")
     parser.add_argument("--opponent-pool", default=None)
     parser.add_argument("--us-pack", default=None)
     parser.add_argument("--them-pack", default=None)
+    parser.add_argument("--them-pack-pool", default=None)
     parser.add_argument("--dr", default="off", choices=list(DR_MODES))
     parser.add_argument("--dr-buckets", type=int, default=0)
     parser.add_argument("--start-phase", default="score_block", choices=list(START_PHASES))
@@ -507,6 +539,11 @@ def main() -> None:
         parser.error(f"--freeze requires --split {DEVELOPMENT_V4}")
     if args.freeze and not args.select_candidate:
         parser.error("--freeze requires --select-candidate")
+    try:
+        import torch
+        torch.set_num_threads(1)
+    except Exception:
+        pass
     if selection.split == FINAL_HOLDOUT_V4 and not args.require_freeze:
         parser.error(f"--split {FINAL_HOLDOUT_V4} requires --require-freeze <freeze.json>; "
                      "freeze the candidate on the development split first")
@@ -527,9 +564,22 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     repo_root = Path(__file__).resolve().parents[2]
-    expected_shape = (OBSERVATION_DIMS[args.obs_profile],)
+    base_dim = OBSERVATION_DIMS[args.obs_profile]
     try:
         specs = collect_model_specs(args, repo_root)
+        if args.frame_stack is not None:
+            if args.frame_stack < 1:
+                raise ConfigError("--frame-stack must be >= 1")
+            effective_frame_stack = int(args.frame_stack)
+        else:
+            probe_policy = PPO.load(specs[0]["path"])
+            probe_shape = tuple(probe_policy.observation_space.shape)
+            del probe_policy
+            if len(probe_shape) == 1 and probe_shape[0] % base_dim == 0 and probe_shape[0] >= base_dim:
+                effective_frame_stack = probe_shape[0] // base_dim
+            else:
+                effective_frame_stack = 1
+        expected_shape = (base_dim * effective_frame_stack,)
         resolve_model_identity(specs, expected_shape=expected_shape)
     except (ConfigError, SplitError) as exc:
         parser.error(str(exc))
@@ -589,9 +639,10 @@ def main() -> None:
                        seed_pool=selection.seeds, reward=args.reward,
                        obs_profile=args.obs_profile, edge_shield=args.edge_shield,
                        opponent_pool=args.opponent_pool, us_pack=args.us_pack,
-                       them_pack=args.them_pack,
+                       them_pack=args.them_pack, them_pack_pool=args.them_pack_pool,
                        dr=args.dr, dr_buckets=args.dr_buckets,
-                       start_phase=args.start_phase) as env:
+                       start_phase=args.start_phase,
+                       frame_stack=effective_frame_stack) as env:
         # The built-in FSM path never consumes the policy, so one baseline run
         # per seed is valid evidence for every model in this sweep.
         fsm_rows = [run_episode(env, seed, None, use_fsm_baseline=True)
@@ -614,7 +665,7 @@ def main() -> None:
                 "per_episode_policy": policy_rows,
             })
 
-    selection_result = select_candidate(models) if args.select_candidate else None
+    selection_result = select_candidate(models, gate_profile=args.gate_profile) if args.select_candidate else None
     results = {
         "protocol": PROTOCOL,
         "split_version": SPLIT_VERSION,
@@ -646,10 +697,13 @@ def main() -> None:
         "scenario": str(scenario),
         "scenario_sha256": sha256_file(scenario),
         "obs_profile": args.obs_profile,
+        "frame_stack": effective_frame_stack,
+        "gate_profile": args.gate_profile,
         "edge_shield": bool(args.edge_shield),
         "opponent_pool": args.opponent_pool,
         "us_pack": args.us_pack,
         "them_pack": args.them_pack,
+        "them_pack_pool": args.them_pack_pool,
         "dr": args.dr,
         "dr_buckets": args.dr_buckets,
         "start_phase": args.start_phase,

@@ -219,7 +219,7 @@ internal static class MatchRunner
                     if (exhibitionSession is not null)
                     {
                         usAction = exhibitionSession.PrepareTick(engine)
-                            ? ScoreBlockExhibition.ResolveExhibitionAction(
+                            ? exhibitionSession.ResolveAction(
                                 engine,
                                 usBridge.Decide(exhibitionSession.BuildObservation(engine)))
                             : null;

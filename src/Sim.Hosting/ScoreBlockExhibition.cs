@@ -31,6 +31,21 @@ public static class ScoreBlockExhibition
     /// <summary>v3_e2e 端到端观测: 原 26 维 + 6 维（相对登台点、相对台中心、FullOn、Pitch）。</summary>
     public const int ObservationSizeV3E2E = 32;
 
+    /// <summary>v4_e2e 端到端观测（42 维，全量 clamp 到 [-1,1]，修复截断/指令速度/FullOn 跳变等缺陷）。</summary>
+    public const int ObservationSizeV4E2E = 42;
+
+    /// <summary>v4 推出法向与台沿法向角点软融合裕度（m）。</summary>
+    public const double V4CornerBlendMargin = 0.25;
+
+    /// <summary>v4 动态切换目标增益块的距离滞回阈值（m）。</summary>
+    public const double V4TargetSwitchHysteresisM = 0.35;
+
+    /// <summary>v4 我方最近接触目标增益块后的锁定保持时间（s）。</summary>
+    public const double V4TargetContactHoldSeconds = 1.0;
+
+    /// <summary>v4 登台点相对向量归一化尺度（m，对应走道宽度 0.70m）。</summary>
+    public const double V4AisleNormScale = 0.70;
+
     /// <summary>端到端 t=0 启动阶段标识（跳过内置 FSM 预推进，RL 从发令第 0 tick 接管）。</summary>
     public const string StartAtT0 = "t0";
 
@@ -356,6 +371,265 @@ public static class ScoreBlockExhibition
     }
 
     /// <summary>
+    /// 真实有符号台沿距离（m）：台内为正（到最近台沿距离），台沿上为 0，台外为负（到台面边界欧氏距离相反数）。
+    /// </summary>
+    public static double SignedEdgeDistance(FieldModel field, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        var (lx, ly) = field.Transform.WorldToLocalPoint(x, y);
+        var dMinX = lx - field.El;
+        var dMaxX = field.Er - lx;
+        var dMinY = ly - field.El;
+        var dMaxY = field.Er - ly;
+        if (dMinX >= 0.0 && dMaxX >= 0.0 && dMinY >= 0.0 && dMaxY >= 0.0)
+        {
+            return Math.Min(Math.Min(dMinX, dMaxX), Math.Min(dMinY, dMaxY));
+        }
+        var ox = Math.Max(0.0, Math.Max(-dMinX, -dMaxX));
+        var oy = Math.Max(0.0, Math.Max(-dMinY, -dMaxY));
+        return -Math.Sqrt(ox * ox + oy * oy);
+    }
+
+    /// <summary>
+    /// v4 带滞回的台上增益块目标重选（纯函数，训练与展演共享）：
+    /// 当前目标无效时立即切换最近台上增益块；若我方 1s 内刚接触当前块则保持不切；
+    /// 否则仅当另一台上增益块比当前块近超过 <see cref="V4TargetSwitchHysteresisM"/> 时切换。
+    /// </summary>
+    public static int ResolveV4TargetIndex(MatchEngine engine, int currentTargetIndex, long lastUsContactTick)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        var isCurrValid = currentTargetIndex >= 0
+            && currentTargetIndex < engine.Blocks.Count
+            && engine.Blocks[currentTargetIndex].Kind == BlockKind.Buff
+            && !engine.Blocks[currentTargetIndex].Out
+            && engine.Field.OnPlatform(engine.Blocks[currentTargetIndex].X, engine.Blocks[currentTargetIndex].Y);
+        if (!isCurrValid)
+        {
+            return FindNearestOnStageBuffIndex(engine);
+        }
+
+        var tickSeconds = engine.Scenario.Field.TickSeconds > 0 ? engine.Scenario.Field.TickSeconds : 0.05;
+        var holdTicks = (long)Math.Round(V4TargetContactHoldSeconds / tickSeconds);
+        if (engine.TickIndex - lastUsContactTick <= holdTicks
+            && string.Equals(engine.Blocks[currentTargetIndex].LastContactRole, RoleNames.Us, StringComparison.Ordinal))
+        {
+            return currentTargetIndex;
+        }
+
+        var nearest = FindNearestOnStageBuffIndex(engine);
+        if (nearest >= 0 && nearest != currentTargetIndex)
+        {
+            var us = engine.Us;
+            var curr = engine.Blocks[currentTargetIndex];
+            var cand = engine.Blocks[nearest];
+            var distCurr = Math.Sqrt((curr.X - us.X) * (curr.X - us.X) + (curr.Y - us.Y) * (curr.Y - us.Y));
+            var distNear = Math.Sqrt((cand.X - us.X) * (cand.X - us.X) + (cand.Y - us.Y) * (cand.Y - us.Y));
+            if (distNear + V4TargetSwitchHysteresisM < distCurr)
+            {
+                return nearest;
+            }
+        }
+        return currentTargetIndex;
+    }
+
+    /// <summary>
+    /// 评估减益块处于目标增益块沿推出方向走廊内的连带误推危险度 [0,1]。
+    /// </summary>
+    internal static double ComputeDebuffCorridorHazard(MatchEngine engine, int targetIndex)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        if (targetIndex < 0 || targetIndex >= engine.Blocks.Count || engine.Blocks[targetIndex].Out)
+        {
+            return 0.0;
+        }
+        var tb = engine.Blocks[targetIndex];
+        var (pnx, pny) = NearestEdgeOutwardNormal(engine.Field, tb.X, tb.Y, V4CornerBlendMargin);
+        var maxHazard = 0.0;
+        for (var i = 0; i < engine.Blocks.Count; i++)
+        {
+            var db = engine.Blocks[i];
+            if (db.Kind != BlockKind.Debuff || db.Out || !engine.Field.OnPlatform(db.X, db.Y))
+            {
+                continue;
+            }
+            var rx = db.X - tb.X;
+            var ry = db.Y - tb.Y;
+            var along = rx * pnx + ry * pny;
+            var perp = Math.Abs(-rx * pny + ry * pnx);
+            if (along > -0.05 && along < 0.80 && perp < 0.35)
+            {
+                var h = Clamp((1.0 - perp / 0.35) * (1.0 - Math.Max(0.0, along) / 0.80), 0.0, 1.0);
+                if (h > maxHazard)
+                {
+                    maxHazard = h;
+                }
+            }
+        }
+        return maxHazard;
+    }
+
+    /// <summary>
+    /// v4_e2e 端到端观测（42 维，全量 clamp 到 [-1,1]）：
+    /// [0..1]   目标增益块相对 (fwd, left) / side（车体系）
+    /// [2..3]   目标增益块居中坐标 ((bx-cx)/halfSide, (by-cy)/halfSide)
+    /// [4..5]   我方真实物理速度 (vFwd, vLat) / maxSpeed（源自 us.Vx/Vy）
+    /// [6]      我方真实角速度 us.Omega / maxTurnRate
+    /// [7]      连续有符号台沿距离 SignedEdgeDistance / halfSide
+    /// [8]      我方中心在台标志 field.OnPlatform(us.X, us.Y)
+    /// [9]      剩余时间比 timer / matchDuration
+    /// [10..11] 我方居中坐标 ((us.X-cx)/halfSide, (us.Y-cy)/halfSide)
+    /// [12..13] 我方朝向 (cos th, sin th)
+    /// [14..15] 最近台沿外法向（角点软融合 0.25m，车体系）
+    /// [16..17] 对手相对位置 (fwd, left) / side
+    /// [18..19] 对手相对速度 (ovx, ovy) / (2*maxSpeed)（车体系）
+    /// [20..21] 对手相对朝向 (cos Δth, sin Δth)
+    /// [22]     对手中心在台标志 field.OnPlatform(them.X, them.Y)
+    /// [23..25] 最近台上减益块相对位置 (fwd, left)/side + 存在标志
+    /// [26]     减益块位于推块走廊危险度 [0,1]
+    /// [27..28] 目标增益块推出法向（角点软融合 0.25m，车体系）
+    /// [29..30] 目标增益块真实速度 (bvx, bvy) / maxSpeed（车体系）
+    /// [31..33] 第二近台上增益块相对位置 (fwd, left)/side + 存在标志
+    /// [34..35] 最近登台点相对向量 / 0.70（走道宽归一化）
+    /// [36..37] 平台中心相对向量 / side
+    /// [38]     Pitch / (π/4)
+    /// [39..41] 上一拍归一化控制与护盾反馈 (prevCmdV, prevCmdW, prevShieldActive)
+    /// </summary>
+    public static double[] BuildObservationV4E2E(
+        MatchEngine engine,
+        int targetIndex,
+        Region platform,
+        double matchDuration,
+        double timer,
+        double prevCmdV = 0.0,
+        double prevCmdW = 0.0,
+        bool prevShieldActive = false)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(platform);
+
+        var obs = new double[ObservationSizeV4E2E];
+        var us = engine.Us;
+        var them = engine.Them;
+        var side = platform.MaxX - platform.MinX;
+        var halfSide = side / 2.0;
+        var centerX = (platform.MinX + platform.MaxX) / 2.0;
+        var centerY = (platform.MinY + platform.MaxY) / 2.0;
+        var cos = Math.Cos(us.Th);
+        var sin = Math.Sin(us.Th);
+        var maxSpeed = us.Vehicle.MaxSpeed > 0 ? us.Vehicle.MaxSpeed : 1.5;
+        var maxTurn = us.Vehicle.MaxTurnRate > 0 ? us.Vehicle.MaxTurnRate : 4.0;
+
+        var hasValidTarget = targetIndex >= 0
+            && targetIndex < engine.Blocks.Count
+            && !engine.Blocks[targetIndex].Out;
+        if (hasValidTarget)
+        {
+            var tb = engine.Blocks[targetIndex];
+            var dx = tb.X - us.X;
+            var dy = tb.Y - us.Y;
+            obs[0] = Clamp((cos * dx + sin * dy) / side, -1.0, 1.0);
+            obs[1] = Clamp((-sin * dx + cos * dy) / side, -1.0, 1.0);
+            obs[2] = Clamp((tb.X - centerX) / halfSide, -1.0, 1.0);
+            obs[3] = Clamp((tb.Y - centerY) / halfSide, -1.0, 1.0);
+
+            var (pnx, pny) = NearestEdgeOutwardNormal(engine.Field, tb.X, tb.Y, V4CornerBlendMargin);
+            obs[27] = Clamp(cos * pnx + sin * pny, -1.0, 1.0);
+            obs[28] = Clamp(-sin * pnx + cos * pny, -1.0, 1.0);
+            obs[29] = Clamp((cos * tb.Vx + sin * tb.Vy) / maxSpeed, -1.0, 1.0);
+            obs[30] = Clamp((-sin * tb.Vx + cos * tb.Vy) / maxSpeed, -1.0, 1.0);
+        }
+
+        obs[4] = Clamp((cos * us.Vx + sin * us.Vy) / maxSpeed, -1.0, 1.0);
+        obs[5] = Clamp((-sin * us.Vx + cos * us.Vy) / maxSpeed, -1.0, 1.0);
+        obs[6] = Clamp(us.Omega / maxTurn, -1.0, 1.0);
+        obs[7] = Clamp(SignedEdgeDistance(engine.Field, us.X, us.Y) / halfSide, -1.0, 1.0);
+        obs[8] = engine.Field.OnPlatform(us.X, us.Y) ? 1.0 : 0.0;
+        obs[9] = matchDuration > 0 ? Clamp(timer / matchDuration, 0.0, 1.0) : 0.0;
+        obs[10] = Clamp((us.X - centerX) / halfSide, -1.0, 1.0);
+        obs[11] = Clamp((us.Y - centerY) / halfSide, -1.0, 1.0);
+        obs[12] = cos;
+        obs[13] = sin;
+
+        var (edgeNx, edgeNy) = NearestEdgeOutwardNormal(engine.Field, us.X, us.Y, V4CornerBlendMargin);
+        obs[14] = Clamp(cos * edgeNx + sin * edgeNy, -1.0, 1.0);
+        obs[15] = Clamp(-sin * edgeNx + cos * edgeNy, -1.0, 1.0);
+
+        var odx = them.X - us.X;
+        var ody = them.Y - us.Y;
+        obs[16] = Clamp((cos * odx + sin * ody) / side, -1.0, 1.0);
+        obs[17] = Clamp((-sin * odx + cos * ody) / side, -1.0, 1.0);
+        var ovx = them.Vx - us.Vx;
+        var ovy = them.Vy - us.Vy;
+        obs[18] = Clamp((cos * ovx + sin * ovy) / (2.0 * maxSpeed), -1.0, 1.0);
+        obs[19] = Clamp((-sin * ovx + cos * ovy) / (2.0 * maxSpeed), -1.0, 1.0);
+        var dTh = them.Th - us.Th;
+        obs[20] = Math.Cos(dTh);
+        obs[21] = Math.Sin(dTh);
+        obs[22] = engine.Field.OnPlatform(them.X, them.Y) ? 1.0 : 0.0;
+
+        BlockRuntime? nearestDebuff = null;
+        var bestDebuffDistSq = double.PositiveInfinity;
+        BlockRuntime? secondBuff = null;
+        var bestSecondBuffDistSq = double.PositiveInfinity;
+        for (var i = 0; i < engine.Blocks.Count; i++)
+        {
+            var b = engine.Blocks[i];
+            if (b.Out || !engine.Field.OnPlatform(b.X, b.Y))
+            {
+                continue;
+            }
+            var dx = b.X - us.X;
+            var dy = b.Y - us.Y;
+            var distSq = dx * dx + dy * dy;
+            if (b.Kind == BlockKind.Debuff && distSq < bestDebuffDistSq)
+            {
+                bestDebuffDistSq = distSq;
+                nearestDebuff = b;
+            }
+            else if (b.Kind == BlockKind.Buff && i != targetIndex && distSq < bestSecondBuffDistSq)
+            {
+                bestSecondBuffDistSq = distSq;
+                secondBuff = b;
+            }
+        }
+        if (nearestDebuff is not null)
+        {
+            var ddx = nearestDebuff.X - us.X;
+            var ddy = nearestDebuff.Y - us.Y;
+            obs[23] = Clamp((cos * ddx + sin * ddy) / side, -1.0, 1.0);
+            obs[24] = Clamp((-sin * ddx + cos * ddy) / side, -1.0, 1.0);
+            obs[25] = 1.0;
+        }
+        obs[26] = ComputeDebuffCorridorHazard(engine, targetIndex);
+
+        if (secondBuff is not null)
+        {
+            var sdx = secondBuff.X - us.X;
+            var sdy = secondBuff.Y - us.Y;
+            obs[31] = Clamp((cos * sdx + sin * sdy) / side, -1.0, 1.0);
+            obs[32] = Clamp((-sin * sdx + cos * sdy) / side, -1.0, 1.0);
+            obs[33] = 1.0;
+        }
+
+        var (mx, my) = engine.Field.NearestPlatPoint(us.X, us.Y);
+        var mdx = mx - us.X;
+        var mdy = my - us.Y;
+        obs[34] = Clamp((cos * mdx + sin * mdy) / V4AisleNormScale, -1.0, 1.0);
+        obs[35] = Clamp((-sin * mdx + cos * mdy) / V4AisleNormScale, -1.0, 1.0);
+
+        var (cx, cy) = engine.Field.CenterWorld;
+        var cdx = cx - us.X;
+        var cdy = cy - us.Y;
+        obs[36] = Clamp((cos * cdx + sin * cdy) / side, -1.0, 1.0);
+        obs[37] = Clamp((-sin * cdx + cos * cdy) / side, -1.0, 1.0);
+        obs[38] = Clamp(us.Pitch / (Math.PI / 4.0), -1.0, 1.0);
+        obs[39] = Clamp(prevCmdV, -1.0, 1.0);
+        obs[40] = Clamp(prevCmdW, -1.0, 1.0);
+        obs[41] = prevShieldActive ? 1.0 : 0.0;
+        return obs;
+    }
+
+    /// <summary>
     /// v2 归一化动作缩放: [-1,1] 映射到 [-MaxSpeed, +MaxSpeed] 与 [-min(MaxTurnRate, 3.0), +min(MaxTurnRate, 3.0)]。
     /// </summary>
     public static (double V, double W) ScaleNormalizedAction(double normV, double normW, VehicleProfile vehicle)
@@ -446,16 +720,22 @@ public static class ScoreBlockExhibition
     /// <see cref="RobotAction.EdgeShield"/> 应用确定性台沿安全护盾，最后清除元数据字段。
     /// </summary>
     public static RobotAction ResolveExhibitionAction(MatchEngine engine, RobotAction action)
+        => ResolveExhibitionActionWithMeta(engine, action).Action;
+
+    /// <summary>
+    /// 与 <see cref="ResolveExhibitionAction"/> 同源，额外返回台沿安全护盾是否在本拍介入。
+    /// </summary>
+    public static (RobotAction Action, bool ShieldTriggered) ResolveExhibitionActionWithMeta(MatchEngine engine, RobotAction action)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(action);
         if (!action.IsFinite)
         {
-            return action;
+            return (action, false);
         }
         if (action.ActionSpace is null && action.EdgeShield is null)
         {
-            return action;
+            return (action, false);
         }
         var v = action.V;
         var w = action.W;
@@ -463,11 +743,17 @@ public static class ScoreBlockExhibition
         {
             (v, w) = ScaleNormalizedAction(v, w, engine.Us.Vehicle);
         }
+        var shieldTriggered = false;
         if (action.EdgeShield == true)
         {
-            (v, w) = ApplyEdgeSafetyShield(engine, v, w);
+            var (shieldedV, shieldedW) = ApplyEdgeSafetyShield(engine, v, w);
+            if (Math.Abs(shieldedV - v) > 1e-9 || Math.Abs(shieldedW - w) > 1e-9)
+            {
+                shieldTriggered = true;
+            }
+            (v, w) = (shieldedV, shieldedW);
         }
-        return action with { V = v, W = w, ActionSpace = null, EdgeShield = null };
+        return (action with { V = v, W = w, ActionSpace = null, EdgeShield = null }, shieldTriggered);
     }
 
     /// <summary>
@@ -512,6 +798,11 @@ public static class ScoreBlockExhibition
         private double _flipSeconds;
         private int _stableOnStageTicks;
         private bool _everSentRlAction;
+        private double _lastNormCmdV;
+        private double _lastNormCmdW;
+        private bool _lastShieldActive;
+        private int _v4TargetIndex;
+        private long _v4LastContactTick = long.MinValue / 2;
 
         public ExhibitionSession(PrerollResult initialHandoff, string? fallbackController = null)
         {
@@ -531,6 +822,7 @@ public static class ScoreBlockExhibition
             EntryTick = initialHandoff.EntryTick;
             InitialTargetIndex = initialHandoff.TargetIndex;
             CurrentTargetIndex = initialHandoff.TargetIndex;
+            _v4TargetIndex = initialHandoff.TargetIndex;
             FallbackController = string.IsNullOrWhiteSpace(fallbackController)
                 ? VehicleControllers.BuiltIn
                 : fallbackController.Trim();
@@ -552,6 +844,7 @@ public static class ScoreBlockExhibition
             EntryTick = entryTick;
             InitialTargetIndex = initialTargetIndex;
             CurrentTargetIndex = initialTargetIndex;
+            _v4TargetIndex = initialTargetIndex;
             FallbackController = string.IsNullOrWhiteSpace(fallbackController)
                 ? VehicleControllers.BuiltIn
                 : fallbackController.Trim();
@@ -614,6 +907,9 @@ public static class ScoreBlockExhibition
                 LastHandbackReason = "restart";
                 _flipSeconds = 0.0;
                 _stableOnStageTicks = 0;
+                _lastNormCmdV = 0.0;
+                _lastNormCmdW = 0.0;
+                _lastShieldActive = false;
                 engine.EmitExhibitionEvent(RoleNames.Us,
                     "[exhibition] 检测到裁判重启 → 等待内置 FSM 重新登台",
                     "warn",
@@ -713,6 +1009,38 @@ public static class ScoreBlockExhibition
             _latestSnapshot = snapshot;
         }
 
+        /// <summary>
+        /// 解析外部策略原始动作并缓存 v4 所需的归一化上一拍控制与护盾触发状态。
+        /// </summary>
+        public RobotAction ResolveAction(MatchEngine engine, RobotAction rawAction)
+        {
+            ArgumentNullException.ThrowIfNull(engine);
+            ArgumentNullException.ThrowIfNull(rawAction);
+            if (rawAction.IsFinite)
+            {
+                if (string.Equals(rawAction.ActionSpace, RobotActionSpaces.NormalizedV2, StringComparison.Ordinal))
+                {
+                    _lastNormCmdV = Clamp(rawAction.V, -1.0, 1.0);
+                    _lastNormCmdW = Clamp(rawAction.W, -1.0, 1.0);
+                }
+                else
+                {
+                    var maxSpeed = engine.Us.Vehicle.MaxSpeed > 0 ? engine.Us.Vehicle.MaxSpeed : 1.5;
+                    var maxTurn = engine.Us.Vehicle.MaxTurnRate > 0 ? engine.Us.Vehicle.MaxTurnRate : 4.0;
+                    _lastNormCmdV = Clamp(rawAction.V / maxSpeed, -1.0, 1.0);
+                    _lastNormCmdW = Clamp(rawAction.W / maxTurn, -1.0, 1.0);
+                }
+            }
+            else
+            {
+                _lastNormCmdV = 0.0;
+                _lastNormCmdW = 0.0;
+            }
+            var (resolved, shieldTriggered) = ResolveExhibitionActionWithMeta(engine, rawAction);
+            _lastShieldActive = shieldTriggered;
+            return resolved;
+        }
+
         public Observation BuildObservation(MatchEngine engine)
         {
             ArgumentNullException.ThrowIfNull(engine);
@@ -720,6 +1048,27 @@ public static class ScoreBlockExhibition
             var field = engine.Scenario.Field;
             var usOnPlatform = _latestSnapshot.Robots.TryGetValue(RoleNames.Us, out var us) && us.OnPlatform;
             var timer = _latestSnapshot.Timer;
+            double[]? v4Obs = null;
+            if (IsE2E)
+            {
+                if (_v4TargetIndex >= 0
+                    && _v4TargetIndex < engine.Blocks.Count
+                    && !engine.Blocks[_v4TargetIndex].Out
+                    && string.Equals(engine.Blocks[_v4TargetIndex].LastContactRole, RoleNames.Us, StringComparison.Ordinal))
+                {
+                    _v4LastContactTick = engine.TickIndex;
+                }
+                _v4TargetIndex = ResolveV4TargetIndex(engine, _v4TargetIndex, _v4LastContactTick);
+                v4Obs = BuildObservationV4E2E(
+                    engine,
+                    _v4TargetIndex,
+                    field.Platform,
+                    field.MatchDuration,
+                    timer,
+                    _lastNormCmdV,
+                    _lastNormCmdW,
+                    _lastShieldActive);
+            }
             return observation with
             {
                 RlObservation = ScoreBlockExhibition.BuildObservation(engine, CurrentTargetIndex,
@@ -730,6 +1079,7 @@ public static class ScoreBlockExhibition
                     ? ScoreBlockExhibition.BuildObservationV3E2E(engine, CurrentTargetIndex,
                         field.Platform, field.MatchDuration, usOnPlatform, timer)
                     : null,
+                RlObservationV4E2E = v4Obs,
             };
         }
 
@@ -792,6 +1142,9 @@ public static class ScoreBlockExhibition
             LastHandbackReason = reason;
             _flipSeconds = 0.0;
             _stableOnStageTicks = 0;
+            _lastNormCmdV = 0.0;
+            _lastNormCmdW = 0.0;
+            _lastShieldActive = false;
             engine.ReleaseManualToFsm(RoleNames.Us, mode,
                 mode == ManualReleaseMode.SearchAfterBlocks ? FallbackController : null);
         }

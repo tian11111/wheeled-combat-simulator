@@ -267,6 +267,67 @@ public sealed class FsmController
         r.V = v;
     }
 
+    private static void DriveBidirectional(RobotRuntime r, (double X, double Y) target, double speed, double maxW)
+    {
+        var angle = Math.Atan2(target.Y - r.Y, target.X - r.X);
+        var errFwd = Js.Norm(angle - r.Th);
+        var errRev = Js.Norm(angle + Math.PI - r.Th);
+        if (Math.Abs(errFwd) <= Math.Abs(errRev))
+        {
+            var align = Math.Cos(errFwd);
+            r.W = Js.Clamp(errFwd * 3.5, -maxW, maxW);
+            r.V = align > 0.35 ? speed * align : 0.0;
+        }
+        else
+        {
+            var align = Math.Cos(errRev);
+            r.W = Js.Clamp(errRev * 3.5, -maxW, maxW);
+            r.V = align > 0.35 ? -speed * align : 0.0;
+        }
+    }
+
+    private double OuterFenceClearance(RobotRuntime r)
+    {
+        var (lx, ly) = _field.Transform.WorldToLocalPoint(r.X, r.Y);
+        var fs = _field.Field.FieldSize;
+        return Math.Min(Math.Min(lx, fs - lx), Math.Min(ly, fs - ly));
+    }
+
+    private (double X, double Y) NearestStraightAislePointWorld(RobotRuntime r)
+    {
+        var (lx, ly) = _field.Transform.WorldToLocalPoint(r.X, r.Y);
+        var offset = 0.35;
+        var alongMin = _field.El + 0.35;
+        var alongMax = _field.Er - 0.35;
+        var dLeft = Math.Abs(lx - _field.El);
+        var dRight = Math.Abs(lx - _field.Er);
+        var dBottom = Math.Abs(ly - _field.El);
+        var dTop = Math.Abs(ly - _field.Er);
+        var minD = Math.Min(Math.Min(dLeft, dRight), Math.Min(dBottom, dTop));
+        double tx, ty;
+        if (minD == dBottom)
+        {
+            tx = Js.Clamp(lx, alongMin, alongMax);
+            ty = _field.El - offset;
+        }
+        else if (minD == dTop)
+        {
+            tx = Js.Clamp(lx, alongMin, alongMax);
+            ty = _field.Er + offset;
+        }
+        else if (minD == dLeft)
+        {
+            tx = _field.El - offset;
+            ty = Js.Clamp(ly, alongMin, alongMax);
+        }
+        else
+        {
+            tx = _field.Er + offset;
+            ty = Js.Clamp(ly, alongMin, alongMax);
+        }
+        return _field.Transform.LocalToWorldPoint(tx, ty);
+    }
+
     private static double AngleTo(RobotRuntime r, (double X, double Y) p) => Math.Atan2(p.Y - r.Y, p.X - r.X);
 
     private static string DirName(double a)
@@ -486,6 +547,31 @@ public sealed class FsmController
                 var target = mAng is null
                     ? AngleTo(r, _field.NearestPlatPoint(r.X, r.Y)) + Math.PI
                     : mAng.Value + Math.PI;
+                if (_physics.BackendId == PhysicsSpec.Mujoco)
+                {
+                    r.V = 0;
+                    if (OuterFenceClearance(r) < 0.26 && m.T > 0.5)
+                    {
+                        DriveBidirectional(r, NearestStraightAislePointWorld(r), 0.35, 2.2);
+                    }
+                    else if (RotateTo(r, target, 1.6, 0.12))
+                    {
+                        m.Phase = "reverse";
+                        m.T = 0;
+                        m.Climbed = false;
+                        Log(r, $"[fsm] MOUNT_RING: 摆正完成 → 倒车登台({Js.Num(_params.MountSpeed)}/800)");
+                    }
+                    if (m.T > Math.Min(5 * TimeScale(r), 4.5))
+                    {
+                        m.Phase = "rush";
+                        m.T = 0;
+                        m.RushSeen = false;
+                        r.V = 0;
+                        r.W = 0;
+                        Log(r, "[fsm] MOUNT_RING: 摆正超时 → 前冲找墙");
+                    }
+                    break;
+                }
                 if (RotateTo(r, target, 1.6, 0.12))
                 {
                     m.Phase = "reverse";
@@ -613,6 +699,10 @@ public sealed class FsmController
                 SetAct(r, "正冲备选(直冲擂台)");
                 if (!m.FwdAltAligned)
                 {
+                    if (_physics.BackendId == PhysicsSpec.Mujoco)
+                    {
+                        r.V = 0;
+                    }
                     // 2026-08-14: 正冲也垂直对准台壁段(斜冲会被挡)。
                     var mAng = MountAlignAngle(r);
                     var tgt = mAng is null ? AngleTo(r, _field.CenterWorld) : mAng.Value;
@@ -673,6 +763,34 @@ public sealed class FsmController
 
             case "spin":
                 SetAct(r, "掉台恢复: 屁股朝擂台");
+                if (_physics.BackendId == PhysicsSpec.Mujoco)
+                {
+                    r.V = 0;
+                    var targetAngle = AngleTo(r, _field.CenterWorld) + Math.PI;
+                    var clearance = OuterFenceClearance(r);
+                    if (clearance < 0.30 || (rc.T > 1.2 && Math.Abs(Js.Norm(targetAngle - r.Th)) > 0.30))
+                    {
+                        DriveBidirectional(r, NearestStraightAislePointWorld(r), clearance < 0.30 ? 0.35 : 0.30, 2.2);
+                    }
+                    else if (RotateTo(r, targetAngle, 1.7, 0.21) && clearance >= 0.28)
+                    {
+                        rc.Phase = "mount";
+                        rc.T = 0;
+                        r.V = 0;
+                        r.W = 0;
+                        r.Fsm.Mount = new MountState();
+                        Log(r, "[fsm] RECOVER: 屁股已对准擂台 → 姿态登台");
+                    }
+                    if (rc.T > Math.Min(5 * TimeScale(r), 4.0))
+                    {
+                        rc.Phase = "edgeback";
+                        rc.T = 0;
+                        r.V = 0;
+                        r.W = 0;
+                        Log(r, "[fsm] RECOVER: 摆位超时 → 贴边回中");
+                    }
+                    break;
+                }
                 if (RotateTo(r, AngleTo(r, _field.CenterWorld) + Math.PI, 1.7, 0.21))
                 {
                     rc.Phase = "mount";
@@ -696,6 +814,27 @@ public sealed class FsmController
             case "edgeback":
             {
                 SetAct(r, "贴边回中");
+                if (_physics.BackendId == PhysicsSpec.Mujoco)
+                {
+                    var tgtMj = NearestStraightAislePointWorld(r);
+                    DriveBidirectional(r, tgtMj, 0.45, 2.2);
+                    var distMj = Js.Hypot(tgtMj.X - r.X, tgtMj.Y - r.Y);
+                    if (distMj < 0.20 || rc.T > Math.Min(2.5 * TimeScale(r), 3.0))
+                    {
+                        rc.Count++;
+                        Log(r, $"[fsm] RECOVER: 贴边回中完成(第{rc.Count}次) → 重新摆位");
+                        if (rc.Count > _params.RecoverLimit)
+                        {
+                            ToDoneFor(r, "恢复次数超限 → 停车");
+                            return;
+                        }
+                        rc.Phase = "spin";
+                        rc.T = 0;
+                        r.V = 0;
+                        r.W = 0;
+                    }
+                    break;
+                }
                 // FallDir is a field-local direction; build the target in local
                 // space, clamp to the platform, then map to world.
                 var tx = _field.Center + Math.Cos(rc.FallDir) * _field.Half * 0.9;
@@ -870,7 +1009,8 @@ public sealed class FsmController
         {
             case "score_retreat":
             {
-                if (_field.DistToNearestEdge(r.X, r.Y) >= 0.65)
+                sc.T += dt;
+                if (_field.DistToNearestEdge(r.X, r.Y) >= 0.65 || sc.T >= 2.5)
                 {
                     sc.Phase = "scan";
                     sc.T = 0;
@@ -879,10 +1019,22 @@ public sealed class FsmController
                     break;
                 }
                 var center = _field.CenterWorld;
-                var towardCenter = Math.Cos(r.Th) * (center.X - r.X) + Math.Sin(r.Th) * (center.Y - r.Y);
+                var toCenterAngle = Math.Atan2(center.Y - r.Y, center.X - r.X);
+                var errFwd = Js.Norm(toCenterAngle - r.Th);
+                var errRev = Js.Norm(toCenterAngle + Math.PI - r.Th);
                 SetAct(r, "得分后离开台沿");
-                r.V = towardCenter < 0 ? -0.4 : 0.35;
-                r.W = 0;
+                if (Math.Abs(errFwd) <= Math.Abs(errRev))
+                {
+                    var align = Math.Cos(errFwd);
+                    r.W = Js.Clamp(errFwd * 3.5, -2.5, 2.5);
+                    r.V = align > 0.35 ? 0.40 * align : 0.0;
+                }
+                else
+                {
+                    var align = Math.Cos(errRev);
+                    r.W = Js.Clamp(errRev * 3.5, -2.5, 2.5);
+                    r.V = align > 0.35 ? -0.40 * align : 0.0;
+                }
                 break;
             }
             case "scan":
