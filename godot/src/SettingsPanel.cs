@@ -4,6 +4,7 @@
 using Godot;
 using Sim.Core;
 using Sim.Hosting;
+using Sim.Mujoco;
 using Sim.Protocol;
 
 namespace Sim.GodotShell;
@@ -78,6 +79,7 @@ public partial class SettingsPanel : Control
     private const string CustomPackOptionId = "__custom__";
     private readonly Dictionary<string, OptionButton> _packSelectors = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LineEdit> _packCustomInputs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, VehiclePackSummary> _builtInPacks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LineEdit> _rigPathInputs = new(StringComparer.Ordinal);
     private OptionButton? _usMode;
     private LineEdit? _usCommand;
@@ -116,6 +118,7 @@ public partial class SettingsPanel : Control
     // "浏览…"按钮 (证据包目录 / CSV / 场景 / 外观模型); 同时记录当前回填目标。
     private FileDialog? _pathDialog;
     private LineEdit? _pathDialogTarget;
+    private Action<string>? _pathDialogDirCallback;
     /// <summary>路径输入 → 其"浏览…"按钮 (按来源联动禁用时一起置灰)。</summary>
     private readonly Dictionary<LineEdit, Button> _pathBrowseButtons = new();
     private FileDialog? _bundleSaveDialog;
@@ -632,6 +635,7 @@ public partial class SettingsPanel : Control
         };
         _pathDialog.FileSelected += path =>
         {
+            _pathDialogDirCallback = null;
             if (_pathDialogTarget is not null)
             {
                 _pathDialogTarget.Text = path;
@@ -639,6 +643,13 @@ public partial class SettingsPanel : Control
         };
         _pathDialog.DirSelected += path =>
         {
+            var callback = _pathDialogDirCallback;
+            _pathDialogDirCallback = null;
+            if (callback is not null)
+            {
+                callback(path);
+                return;
+            }
             if (_pathDialogTarget is not null)
             {
                 _pathDialogTarget.Text = path;
@@ -658,6 +669,7 @@ public partial class SettingsPanel : Control
         {
             return;
         }
+        _pathDialogDirCallback = null;
         _pathDialogTarget = target;
         // 顺序有讲究: FileDialog 的 FileMode setter 会重写窗口标题 (Godot 内置
         // "Open a File"/"Open a Directory"), 所以中文 Title 必须在它之后设置。
@@ -678,6 +690,30 @@ public partial class SettingsPanel : Control
             {
                 _pathDialog.CurrentPath = absolute;
             }
+        }
+        _pathDialog.PopupCentered(new Vector2I(860, 620));
+    }
+
+    /// <summary>复用共享 FileDialog 选择目录并回传给回调（Title 必须在 FileMode 之后设置）。</summary>
+    private void BrowseDirectory(string title, string? initialDir, Action<string> onSelected)
+    {
+        if (_pathDialog is null)
+        {
+            return;
+        }
+        _pathDialogTarget = null;
+        _pathDialogDirCallback = onSelected;
+        // FileDialog.FileMode setter 会重置 Title，中文标题必须在它之后赋值。
+        _pathDialog.FileMode = FileDialog.FileModeEnum.OpenDir;
+        _pathDialog.Filters = Array.Empty<string>();
+        _pathDialog.Title = title;
+        if (!string.IsNullOrWhiteSpace(initialDir)
+            && !initialDir.StartsWith("res://", StringComparison.Ordinal)
+            && !initialDir.StartsWith("user://", StringComparison.Ordinal)
+            && TryAbsolute(initialDir.Trim(), out var absolute)
+            && Directory.Exists(absolute))
+        {
+            _pathDialog.CurrentDir = absolute;
         }
         _pathDialog.PopupCentered(new Vector2I(860, 620));
     }
@@ -1715,35 +1751,108 @@ public partial class SettingsPanel : Control
         packLabel.SizeFlagsHorizontal = SizeFlags.Fill;
         var selector = MakeDynamicOption();
         selector.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        selector.TooltipText = "选择 vehicles/ 内置碰撞包，或切到“自定义包目录…”指定本地导出的 vehicle-pack-v1 目录。";
+        selector.ClipText = true;
+        selector.FitToLongestItem = false;
+        selector.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        selector.TooltipText = SettingsText.CollisionPackSelectorTooltip;
         selector.ItemSelected += _ => UpdateCollisionPackInputs(role);
         row.AddChild(selector);
+        var browseDir = MakeButton(SettingsText.CollisionPackBrowseButtonText, Blue, new Vector2(88, 34));
+        browseDir.TooltipText = SettingsText.CollisionPackBrowseDialogTitle;
+        var capturedRole = role;
+        browseDir.Pressed += () => BrowseCollisionPackDirectory(capturedRole);
+        row.AddChild(browseDir);
         box.AddChild(row);
         _packSelectors[role] = selector;
 
         var customRow = MakePathRow(SettingsText.CollisionPackPlaceholder(role),
-            "选择车型碰撞包目录（含 vehicle-pack.json + hull_*.stl）", filter: "", directory: true, out var customInput);
-        customInput.TooltipText = "仅在“自定义包目录…”时生效：输入或浏览包含 vehicle-pack.json 的目录。";
+            SettingsText.CollisionPackBrowseDialogTitle, filter: "", directory: true, out var customInput);
+        customInput.TooltipText = SettingsText.CollisionPackCustomInputTooltip;
         box.AddChild(customRow);
         _packCustomInputs[role] = customInput;
         return panel;
     }
 
+    private void BrowseCollisionPackDirectory(string role)
+    {
+        string? initialDir = null;
+        if (_packCustomInputs.TryGetValue(role, out var custom) && !string.IsNullOrWhiteSpace(custom.Text))
+        {
+            initialDir = custom.Text.Trim();
+        }
+        else if (_packSelectors.TryGetValue(role, out var selector))
+        {
+            var selected = GetSelectedId(selector, "");
+            if (_builtInPacks.TryGetValue(selected, out var builtIn))
+            {
+                initialDir = builtIn.DirectoryPath;
+            }
+            else if (selected.Length > 0 && selected != CustomPackOptionId)
+            {
+                initialDir = selected;
+            }
+        }
+        BrowseDirectory(
+            SettingsText.CollisionPackBrowseDialogTitle,
+            initialDir,
+            selectedPath => LoadCollisionPackControl(role, selectedPath));
+    }
+
     private void RefreshCollisionPackOptions()
+    {
+        _builtInPacks.Clear();
+        foreach (var pack in VehiclePackHost.DiscoverBuiltInPacks(_repoRoot))
+        {
+            _builtInPacks[pack.Id] = pack;
+        }
+        foreach (var (role, selector) in _packSelectors)
+        {
+            var current = GetSelectedId(selector, "");
+            var customPath = IsCustomPackPath(current) ? current : null;
+            PopulateCollisionPackSelector(selector, customPath);
+            if (current.Length > 0 && OptionIds(selector).Contains(current, StringComparer.Ordinal))
+            {
+                SelectById(selector, current);
+            }
+            else
+            {
+                SelectById(selector, "");
+            }
+            UpdateCollisionPackInputs(role);
+        }
+    }
+
+    private bool IsCustomPackPath(string id)
+        => id.Length > 0
+            && !string.Equals(id, CustomPackOptionId, StringComparison.Ordinal)
+            && !_builtInPacks.ContainsKey(id);
+
+    private void PopulateCollisionPackSelector(OptionButton selector, string? customPath)
     {
         var items = new List<(string Label, string Id)>
         {
             ("跟随场景默认（不覆盖）", ""),
         };
-        foreach (var pack in VehiclePackHost.DiscoverBuiltInPacks(_repoRoot))
+        foreach (var pack in _builtInPacks.Values.OrderBy(p => p.Id, StringComparer.Ordinal))
         {
             items.Add(($"{pack.Name}（{pack.Id} · {pack.HullCount} 凸块）", pack.Id));
         }
-        items.Add(("自定义包目录…", CustomPackOptionId));
-        foreach (var selector in _packSelectors.Values)
+        if (!string.IsNullOrWhiteSpace(customPath))
         {
-            PopulateDynamicOption(selector, items);
+            var trimmedCustom = customPath.Trim();
+            if (IsCustomPackPath(trimmedCustom))
+            {
+                var stripped = trimmedCustom.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var dirName = Path.GetFileName(stripped);
+                if (string.IsNullOrWhiteSpace(dirName))
+                {
+                    dirName = trimmedCustom;
+                }
+                items.Add((SettingsText.CustomCollisionPackLabel(dirName), trimmedCustom));
+            }
         }
+        items.Add(("自定义包目录…", CustomPackOptionId));
+        PopulateDynamicOption(selector, items);
     }
 
     private void LoadCollisionPackControl(string role, string? packValue)
@@ -1755,17 +1864,21 @@ public partial class SettingsPanel : Control
         var trimmed = string.IsNullOrWhiteSpace(packValue) ? "" : packValue.Trim();
         if (trimmed.Length == 0)
         {
+            PopulateCollisionPackSelector(selector, customPath: null);
             SelectById(selector, "");
             custom.Text = "";
         }
-        else if (OptionIds(selector).Contains(trimmed, StringComparer.Ordinal))
+        else if (_builtInPacks.ContainsKey(trimmed))
         {
+            PopulateCollisionPackSelector(selector, customPath: null);
             SelectById(selector, trimmed);
             custom.Text = "";
         }
         else
         {
-            SelectById(selector, CustomPackOptionId);
+            // 非内置路径动态注入下拉（id = 精确完整路径），避免回退到默认车体。
+            PopulateCollisionPackSelector(selector, customPath: trimmed);
+            SelectById(selector, trimmed);
             custom.Text = trimmed;
         }
         UpdateCollisionPackInputs(role);
@@ -1777,11 +1890,28 @@ public partial class SettingsPanel : Control
         {
             return;
         }
-        var isCustom = GetSelectedId(selector, "") == CustomPackOptionId;
-        custom.Editable = isCustom;
+        var selected = GetSelectedId(selector, "");
+        var isManualCustom = selected == CustomPackOptionId;
+        custom.Editable = isManualCustom;
         if (_pathBrowseButtons.TryGetValue(custom, out var browse))
         {
-            browse.Disabled = !isCustom;
+            browse.Disabled = !isManualCustom;
+        }
+        if (IsCustomPackPath(selected))
+        {
+            var customTooltip = SettingsText.CustomCollisionPackTooltip(selected);
+            selector.TooltipText = customTooltip;
+            custom.TooltipText = customTooltip;
+        }
+        else if (_builtInPacks.TryGetValue(selected, out var builtIn))
+        {
+            selector.TooltipText = SettingsText.BuiltInCollisionPackTooltip(builtIn.Name, builtIn.Id, builtIn.DirectoryPath);
+            custom.TooltipText = SettingsText.CollisionPackCustomInputTooltip;
+        }
+        else
+        {
+            selector.TooltipText = SettingsText.CollisionPackSelectorTooltip;
+            custom.TooltipText = SettingsText.CollisionPackCustomInputTooltip;
         }
     }
 

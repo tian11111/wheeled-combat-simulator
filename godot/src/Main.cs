@@ -162,6 +162,7 @@ public partial class Main : Node
         AddChild(_rigEditor);
         _rigEditor.SetUiScale(_settings.UiScale);
         _rigEditor.Applied += ApplyRigFromWorkbench;
+        _rigEditor.CollisionPackApplied += ApplyCollisionPackFromWorkbench;
         _rigEditor.Closed += RestoreFromRigWorkbench;
         _hud.ConfigureEditor(
             onApply: () => _editor.RequestApply(),
@@ -1531,7 +1532,13 @@ public partial class Main : Node
         _settingsPanel.Open(_settings, _pendingMatchSettings, _robotModels, ScenarioHasLayoutVersion());
     }
 
+    public void OpenRigWorkbenchForRole(string role, bool startInCollisionMode = false)
+        => OpenRigWorkbench(role, fromSettings: false, startInCollisionMode);
+
     private void OpenRigWorkbench(string role, bool fromSettings)
+        => OpenRigWorkbench(role, fromSettings, startInCollisionMode: false);
+
+    private void OpenRigWorkbench(string role, bool fromSettings, bool startInCollisionMode)
     {
         if (_rigEditor is null || _rigEditor.Active)
         {
@@ -1556,7 +1563,7 @@ public partial class Main : Node
         _camera.PointerInputEnabled = false;
         _camera.Current = false;
         _hud.SetRigWorkbenchMode(true);
-        _rigEditor.Enter(role, _session.Engine.Scenario, _robotModels, _settings, RepoRootPath());
+        _rigEditor.Enter(role, _session.Engine.Scenario, _robotModels, _settings, RepoRootPath(), startInCollisionMode);
     }
 
     private void RestoreFromRigWorkbench()
@@ -1608,6 +1615,40 @@ public partial class Main : Node
         ApplyDesktopSettings(nextSettings);
         var roleLabel = evt.Role == RoleNames.Us ? "蓝车" : "红车";
         _hud.ShowNotice($"已将装配清单应用到{roleLabel}：{Path.GetFileName(rigPath)}", ok: true);
+        if (_rigOpenedFromSettings)
+        {
+            _rigOpenedFromSettings = false;
+            _settingsPanel.Open(_settings, _pendingMatchSettings, _robotModels, ScenarioHasLayoutVersion());
+        }
+    }
+
+    private void ApplyCollisionPackFromWorkbench(CollisionPackApplyEvent evt)
+    {
+        var prevPack = evt.Role == RoleNames.Us
+            ? _settings.Vehicle.UsCollisionPack
+            : _settings.Vehicle.ThemCollisionPack;
+        var nextVehicle = evt.Role == RoleNames.Us
+            ? _settings.Vehicle with { UsCollisionPack = evt.SavedDirectoryPath }
+            : _settings.Vehicle with { ThemCollisionPack = evt.SavedDirectoryPath };
+        var nextSettings = _settings with { Vehicle = nextVehicle };
+
+        _visualizer.Visible = true;
+        _camera.Current = true;
+        _camera.PointerInputEnabled = !_editor.Active;
+        _hud.SetRigWorkbenchMode(false);
+        ApplyDesktopSettings(nextSettings);
+
+        // If re-applied to the exact same directory path, DesktopSettingsDiff sees identical strings,
+        // so explicitly reload the live session to pick up the newly baked STL meshes.
+        if (string.Equals(prevPack?.Trim(), evt.SavedDirectoryPath.Trim(), StringComparison.OrdinalIgnoreCase)
+            && _session.Mode == SessionMode.Live
+            && !_editor.Active)
+        {
+            ResetLiveSession("[vehicle-pack] 已覆写并重载自定义碰撞包");
+        }
+
+        var roleLabel = evt.Role == RoleNames.Us ? "蓝车" : "红车";
+        _hud.ShowNotice($"已将自定义碰撞包应用到{roleLabel}：{evt.PackId}", ok: true);
         if (_rigOpenedFromSettings)
         {
             _rigOpenedFromSettings = false;

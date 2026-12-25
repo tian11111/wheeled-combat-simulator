@@ -103,7 +103,34 @@ public static class SettingsText
 
     /// <summary>车型碰撞包自定义目录占位示例。</summary>
     public static string CollisionPackPlaceholder(string role)
-        => $"例如：vehicles/2027-v3 或 C:/packs/{role}（含 vehicle-pack.json + hull_*.stl）";
+        => $"例如：vehicles/scoop-wide 或 C:/packs/{role}（含 vehicle-pack.json + hull_*.stl）";
+
+    /// <summary>车型碰撞包下拉旁的浏览目录按钮文案。</summary>
+    public const string CollisionPackBrowseButtonText = "浏览目录…";
+
+    /// <summary>车型碰撞包目录选择对话框标题。</summary>
+    public const string CollisionPackBrowseDialogTitle =
+        "选择车型碰撞包目录（含 vehicle-pack.json + hull_*.stl）";
+
+    /// <summary>车型碰撞包预设下拉默认提示。</summary>
+    public const string CollisionPackSelectorTooltip =
+        "选择 vehicles/ 内置碰撞包、点“浏览目录…”选取本地包，或切到“自定义包目录…”手动填写路径。";
+
+    /// <summary>车型碰撞包自定义目录输入框默认提示。</summary>
+    public const string CollisionPackCustomInputTooltip =
+        "仅在“自定义包目录…”时可编辑：输入或浏览包含 vehicle-pack.json 的目录。";
+
+    /// <summary>车型碰撞包下拉中的自定义目录显示名。</summary>
+    public static string CustomCollisionPackLabel(string dirName)
+        => $"自定义：{dirName}";
+
+    /// <summary>车型碰撞包自定义目录完整路径提示。</summary>
+    public static string CustomCollisionPackTooltip(string fullPath)
+        => $"自定义碰撞包目录：{fullPath}";
+
+    /// <summary>内置车型碰撞包完整路径提示。</summary>
+    public static string BuiltInCollisionPackTooltip(string name, string id, string fullPath)
+        => $"{name}（{id}）：{fullPath}";
 
     /// <summary>文件对话框过滤器: vehicle-rig-v1 传感器装配清单。</summary>
     public const string RigFilter = "*.json ; 传感器装配清单 (vehicle-rig-v1)";

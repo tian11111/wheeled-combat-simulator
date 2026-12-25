@@ -45,6 +45,30 @@ public static class VehiclePackHost
     }
 
     /// <summary>
+    /// 烘焙微调后的凸块 STL + 自动重算 footprint2d 并保存至目标目录 (自检加载后返回)。
+    /// </summary>
+    public static ResolvedVehiclePack BakeAndSavePack(
+        string targetDirectory,
+        VehicleCollisionPackManifest manifest,
+        IReadOnlyList<(CollisionHullSpec Spec, ParsedStl Stl)> bakedHulls,
+        string? sourceVisualGlbAbsolutePath = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(bakedHulls);
+
+        var footprint = Footprint2DCalculator.Recompute(bakedHulls, manifest.Wheels);
+        var updatedManifest = manifest with
+        {
+            Hulls = bakedHulls.Select(h => h.Spec).ToList(),
+            Footprint2d = footprint,
+        };
+        var files = bakedHulls
+            .Select(h => (h.Spec.File, BinaryStlWriter.Write(h.Stl, $"vehicle-pack:{updatedManifest.Id}:{h.Spec.Name}")))
+            .ToList();
+        return VehiclePackLoader.Save(targetDirectory, updatedManifest, files, sourceVisualGlbAbsolutePath);
+    }
+
+    /// <summary>
     /// 场景准备: 严格加载每个角色配置的碰撞包(失败即抛, 绝不静默回退默认车), 并把其
     /// footprint2d 投影到该角色 VehicleProfile 的二维包络/轴距轮距(MuJoCo 的在台/半悬判定与差速
     /// 折算也读这些字段)。pack 声明 defaultMass 时，若车辆质量仍为内置基线(VehicleProfile 默认 1.0 kg，

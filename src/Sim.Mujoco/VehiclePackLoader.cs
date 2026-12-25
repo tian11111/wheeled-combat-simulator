@@ -208,6 +208,119 @@ public static class VehiclePackLoader
         return found.Values.OrderBy(v => v.Id, StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>
+    /// 校验并写入一个 vehicle-pack-v1 目录 (全部 STL + 原子写 vehicle-pack.json),
+    /// 落盘后立即经 <see cref="Load"/> 自检返回。严禁跳过离地间隙与字节上限校验。
+    /// </summary>
+    public static ResolvedVehiclePack Save(
+        string targetDirectory,
+        VehicleCollisionPackManifest manifest,
+        IReadOnlyList<(string LogicalFileName, byte[] StlBytes)> hullFiles,
+        string? sourceVisualGlbAbsolutePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(targetDirectory))
+        {
+            throw new ArgumentException("target directory must not be empty.", nameof(targetDirectory));
+        }
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(hullFiles);
+
+        var errors = manifest.Validate().ToList();
+        if (errors.Count > 0)
+        {
+            throw new InvalidDataException($"cannot save invalid vehicle pack '{manifest.Id}': {string.Join(" ", errors)}");
+        }
+        if (hullFiles.Count != manifest.Hulls.Count)
+        {
+            throw new InvalidDataException($"vehicle pack '{manifest.Id}': expected {manifest.Hulls.Count} hull STL files, got {hullFiles.Count}.");
+        }
+
+        var fullDir = Path.GetFullPath(targetDirectory);
+        var dirPrefix = fullDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var parsedHulls = new List<ParsedStl>(hullFiles.Count);
+        var totalTriangles = 0;
+        var byFile = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (logicalName, bytes) in hullFiles)
+        {
+            if (bytes is null || bytes.Length == 0)
+            {
+                throw new InvalidDataException($"vehicle pack '{manifest.Id}': hull file '{logicalName}' bytes are empty.");
+            }
+            var parsed = BinaryStlReader.Parse(bytes);
+            totalTriangles += parsed.Triangles.Length;
+            parsedHulls.Add(parsed);
+            byFile[logicalName] = bytes;
+        }
+        if (totalTriangles > VehicleCollisionPackConstants.MaxTotalTriangles)
+        {
+            throw new InvalidDataException($"vehicle pack '{manifest.Id}' has {totalTriangles} triangles (limit {VehicleCollisionPackConstants.MaxTotalTriangles}).");
+        }
+
+        var minHullZ = parsedHulls.Min(h => (double)h.Bounds.MinZ);
+        var clearance = minHullZ - manifest.ComputeWheelBottomZ();
+        if (clearance < VehicleCollisionPackConstants.MinAllowedClearanceMeters)
+        {
+            throw new InvalidDataException(
+                $"vehicle pack '{manifest.Id}': hulls sit {-clearance * 1000:0.0} mm below the wheel contact plane "
+                + "(cannot save a pack that spawns stuck in the ground).");
+        }
+
+        Directory.CreateDirectory(fullDir);
+        foreach (var spec in manifest.Hulls)
+        {
+            if (!byFile.TryGetValue(spec.File, out var bytes))
+            {
+                throw new InvalidDataException($"vehicle pack '{manifest.Id}': missing STL bytes for '{spec.File}'.");
+            }
+            var dest = Path.GetFullPath(Path.Combine(fullDir, spec.File));
+            if (!dest.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"vehicle pack '{manifest.Id}': hull file '{spec.File}' escapes target directory.");
+            }
+            var tmp = dest + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, dest, overwrite: true);
+        }
+
+        var savedManifest = manifest;
+        if (!string.IsNullOrEmpty(manifest.VisualGlb)
+            && !string.IsNullOrWhiteSpace(sourceVisualGlbAbsolutePath)
+            && File.Exists(sourceVisualGlbAbsolutePath))
+        {
+            var glbDest = Path.GetFullPath(Path.Combine(fullDir, manifest.VisualGlb));
+            if (!glbDest.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"vehicle pack '{manifest.Id}': visualGlb '{manifest.VisualGlb}' escapes target directory.");
+            }
+            if (!string.Equals(Path.GetFullPath(sourceVisualGlbAbsolutePath), glbDest, StringComparison.OrdinalIgnoreCase))
+            {
+                var glbParent = Path.GetDirectoryName(glbDest);
+                if (!string.IsNullOrEmpty(glbParent))
+                {
+                    Directory.CreateDirectory(glbParent);
+                }
+                File.Copy(sourceVisualGlbAbsolutePath, glbDest, overwrite: true);
+            }
+        }
+        else if (!string.IsNullOrEmpty(manifest.VisualGlb))
+        {
+            var expected = Path.GetFullPath(Path.Combine(fullDir, manifest.VisualGlb));
+            if (!File.Exists(expected))
+            {
+                savedManifest = manifest with { VisualGlb = null };
+            }
+        }
+
+        var jsonOpts = new System.Text.Json.JsonSerializerOptions(ProtocolJson.Options) { WriteIndented = true };
+        var json = System.Text.Json.JsonSerializer.Serialize(savedManifest, jsonOpts) + Environment.NewLine;
+        var manifestPath = Path.Combine(fullDir, VehicleCollisionPackConstants.ManifestFileName);
+        var manifestTmp = manifestPath + ".tmp";
+        File.WriteAllText(manifestTmp, json, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.Move(manifestTmp, manifestPath, overwrite: true);
+
+        return Load(fullDir);
+    }
+
     private static List<string> SearchRoots(IReadOnlyList<string>? extra)
     {
         var roots = new List<string>();

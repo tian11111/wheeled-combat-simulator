@@ -406,6 +406,18 @@ public partial class ArenaVisualizer : Node3D
         return root;
     }
 
+    /// <summary>
+    /// 供 3D 装配工作台微调模式构建单个碰撞凸块网格 (右手车体系映射: sim +X 前 -> Godot +X,
+    /// sim +Y 左 -> Godot -Z, sim +Z 上 -> Godot +Y, 底部按 axleHeight 对齐地面 y=0)。
+    /// </summary>
+    public static ArrayMesh BuildStudioHullMesh(ParsedStl stl, double axleHeight)
+    {
+        ArgumentNullException.ThrowIfNull(stl);
+        static Vector3 MapStudioPoint(float bx, float by, float bz, float h) => new(bx, bz + h, -by);
+        static Vector3 MapStudioNormal(Vector3 n) => new(n.X, n.Z, -n.Y);
+        return BuildHullArrayMesh(stl, (float)axleHeight, MapStudioPoint, MapStudioNormal);
+    }
+
     private static Vector3 MapBodyPoint(float bx, float by, float bz, float axleH)
         => new(-by, bz + axleH, bx);
 
