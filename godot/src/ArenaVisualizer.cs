@@ -1604,6 +1604,12 @@ public partial class ArenaVisualizer : Node3D
             }
         }
 
+        // 导出态 PCK 若将 PNG 转为导入纹理，回退至 ResourceLoader。
+        if (ResourceLoader.Load<Texture2D>(resourcePath) is { } imported)
+        {
+            return imported;
+        }
+
         GD.PushError($"Energy block texture could not be loaded: {resourcePath}");
         return ImageTexture.CreateFromImage(MakeMissingEnergyTexture());
     }

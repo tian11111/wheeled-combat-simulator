@@ -1886,8 +1886,13 @@ public partial class Main : Node
         return scenario with { Vehicles = updated };
     }
 
+    private static bool IsExportedBuild() => OS.HasFeature("template");
+
     private static string RepoRootPath()
-        => Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
+        => DesktopPathResolver.ResolveDataRoot(
+            IsExportedBuild(),
+            ProjectSettings.GlobalizePath("res://"),
+            OS.GetExecutablePath());
 
     // 命令行相对路径解析: 统一走无 Godot 依赖的 DesktopPathResolver（CWD → 仓库根）。
     private static string ResolveUserPath(string raw)
@@ -2070,11 +2075,15 @@ public partial class Main : Node
     /// </summary>
     private void SaveRobotModels(IReadOnlyDictionary<string, RobotModelConfig> models)
     {
-        _robotModelsPath ??= "res://robot-models.json";
+        _robotModelsPath ??= DesktopPathResolver.DefaultRobotModelsPath(IsExportedBuild());
+        if (IsExportedBuild() && _robotModelsPath.StartsWith("res://", StringComparison.Ordinal))
+        {
+            _robotModelsPath = DesktopPathResolver.DefaultRobotModelsPath(isExported: true);
+        }
         _robotModels = new Dictionary<string, RobotModelConfig>(models, StringComparer.Ordinal);
         try
         {
-            var global = _robotModelsPath.StartsWith("res://", StringComparison.Ordinal)
+            var global = DesktopPathResolver.IsGodotVirtualPath(_robotModelsPath)
                 ? ProjectSettings.GlobalizePath(_robotModelsPath)
                 : _robotModelsPath;
             var directory = System.IO.Path.GetDirectoryName(global);
@@ -2241,7 +2250,7 @@ public partial class Main : Node
         lines.Add("· 主设置（窗口 / 仿真参数 / 控制器 / 小车 / 视觉 / 能量块）");
         if (bundle.RobotModels is not null)
         {
-            lines.Add($"· 外观模型 {bundle.RobotModels.Count} 条 → {_robotModelsPath ?? "res://robot-models.json"}");
+            lines.Add($"· 外观模型 {bundle.RobotModels.Count} 条 → {_robotModelsPath ?? DesktopPathResolver.DefaultRobotModelsPath(IsExportedBuild())}");
         }
         if (bundle.ScenarioFile is { } file)
         {
@@ -2329,11 +2338,11 @@ public partial class Main : Node
             notes.Add($"主设置 → {ProjectSettings.GlobalizePath($"user://{SettingsStore.DefaultFileName}")}");
         }
 
-        // 外观模型复用 SaveRobotModels (写读入时解析的同一文件, 默认 res://robot-models.json, 已 gitignore) + 立即重挂。
+        // 外观模型复用 SaveRobotModels (导出态写 user://robot-models.json, 开发态默认 res://robot-models.json) + 立即重挂。
         if (bundle.RobotModels is { } models)
         {
             SaveRobotModels(models);
-            notes.Add($"外观模型 → {_robotModelsPath ?? "res://robot-models.json"}");
+            notes.Add($"外观模型 → {_robotModelsPath ?? DesktopPathResolver.DefaultRobotModelsPath(IsExportedBuild())}");
         }
 
         // 训练配置只是落盘给 train.py --config 用, 桌面不解析其字段 (schema 在 train_config.py)。
@@ -2428,23 +2437,45 @@ public partial class Main : Node
         dialog.PopupCentered(new Vector2I(560, 240));
     }
 
-    /// <summary>本地外观偏好 (渲染层, 永不进入 Scenario/回放): --robot-models 参数或 res://robot-models.json。</summary>
+    /// <summary>本地外观偏好 (渲染层, 永不进入 Scenario/回放): --robot-models 参数、导出态 user://robot-models.json 或便携根 robot-models.json、开发态 res://robot-models.json。</summary>
     private void LoadRobotModelPreferences(string[] userArgs)
     {
         var index = Array.IndexOf(userArgs, "--robot-models");
         var path = index >= 0 && index + 1 < userArgs.Length ? userArgs[index + 1] : null;
-        if (path is null && Godot.FileAccess.FileExists("res://robot-models.json"))
+        var saveTarget = path;
+        if (path is null)
         {
-            path = "res://robot-models.json";
+            if (IsExportedBuild())
+            {
+                if (Godot.FileAccess.FileExists("user://robot-models.json"))
+                {
+                    path = "user://robot-models.json";
+                    saveTarget = path;
+                }
+                else
+                {
+                    var portablePath = Path.Combine(RepoRootPath(), "robot-models.json");
+                    if (System.IO.File.Exists(portablePath))
+                    {
+                        path = portablePath;
+                        saveTarget = DesktopPathResolver.DefaultRobotModelsPath(isExported: true);
+                    }
+                }
+            }
+            else if (Godot.FileAccess.FileExists("res://robot-models.json"))
+            {
+                path = "res://robot-models.json";
+                saveTarget = path;
+            }
         }
         if (path is null)
         {
             return;
         }
-        _robotModelsPath = path;
+        _robotModelsPath = saveTarget;
         try
         {
-            var text = path.StartsWith("res://", StringComparison.Ordinal)
+            var text = DesktopPathResolver.IsGodotVirtualPath(path)
                 ? Godot.FileAccess.GetFileAsString(path)
                 : System.IO.File.ReadAllText(path);
             _robotModels = ProtocolJson.Deserialize<Dictionary<string, RobotModelConfig>>(text);
@@ -3211,7 +3242,11 @@ public partial class Main : Node
             return;
         }
         var replaysDir = Path.Combine(RepoRootPath(), "replays");
-        _saveReplayDialog.CurrentDir = Directory.Exists(replaysDir) ? replaysDir : RepoRootPath();
+        _saveReplayDialog.CurrentDir = Directory.Exists(replaysDir)
+            ? replaysDir
+            : IsExportedBuild()
+                ? ProjectSettings.GlobalizePath("user://")
+                : RepoRootPath();
         _saveReplayDialog.CurrentFile = $"replay-seed-{_currentReplayFile.Scenario.Seed}.json";
         _saveReplayDialog.Popup();
     }

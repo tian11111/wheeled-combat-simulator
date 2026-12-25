@@ -106,6 +106,18 @@ Windows 桌面端一键环境自检与启动（自动定位便携 `.NET 8 SDK`�
 godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.json
 ```
 
+Windows 绿色便携版打包（`scripts/package-windows.ps1` 会生成带 .NET 8 运行时与 `mujoco.dll` 的便携分发目录 `dist/WushuRingSim/` 和/或 `dist/Sim.Cli/`，目标机无需安装 Godot 或 .NET 即可运行内置 FSM/陪练/MuJoCo 物理/回放与 3D 工作台）：
+
+```powershell
+.\scripts\package-windows.ps1 -Check
+.\scripts\package-windows.ps1 -Target Cli -Zip
+.\scripts\package-windows.ps1 -DownloadTemplates -Target Desktop -Zip
+```
+
+- 默认仅打包白名单内的 3 套公开参考碰撞包（`v2-real` / `wedge-low` / `scoop-wide`）、公开场景（跳过 `scenarios/tmp/`）与 `rigs/`；桌面端首次下载 Godot 导出模板（约 1 GB）后即可导出 `WushuRingSim.exe`。
+- 桌面端系统设置、外观模型偏好（`robot-models.json`）及工作台另存的自定义装配/碰撞包默认落盘在 `%APPDATA%\Godot\app_userdata\WushuRingSim\`。
+- 外部 Python 策略与 RL 推理脚本不在便携包内，仍需目标机自备 Python 3 环境。
+
 操作、架构与保真度边界见 `godot/README.md` 与 `docs/ARCHITECTURE.md`。
 
 ## 目录
@@ -125,7 +137,7 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 | `vehicles/` | 3 套默认参考 3D 物理碰撞包（`v2-real` / `wedge-low` / `scoop-wide`）；本地自定义包已 gitignore |
 | `rigs/` | 内置传感器装配模板（`wheeled-combat-11.json` / `legacy-14.json`） |
 | `controllers/` | 示例外部策略（`example_controller.py` / `realistic_example_controller.py`）与 `score_block_rl/` |
-| `scripts/` | 桌面端一键启动与环境自检脚本（`run-desktop.ps1`） |
+| `scripts/` | 桌面端一键启动自检（`run-desktop.ps1`）与 Windows 便携包打包脚本（`package-windows.ps1`） |
 | `scenarios/` | 固定布局回归场景与 `scenarios/sparring/` 非对称陪练模板 |
 | `tools/rig/` | `vehicle-rig-v1` Python SDK 与自测（`sim_rig.py` / `selftest.py`） |
 | `tools/rl-bridge/` | 桌面端与 CLI 共用的 RL 推理桥接脚本（`rl_desktop_runner.py`） |

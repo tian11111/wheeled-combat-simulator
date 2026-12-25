@@ -35,10 +35,11 @@ internal static unsafe class MujocoNative
             }
             if (_library == IntPtr.Zero)
             {
-                var path = Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native", "mujoco.dll");
-                if (!File.Exists(path))
+                var path = FindNativeLibraryPath(AppContext.BaseDirectory, Environment.ProcessPath);
+                if (path is null)
                 {
-                    throw new DllNotFoundException($"MuJoCo 3.14.0 native library is missing: {path}");
+                    var expectedPrimary = Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native", "mujoco.dll");
+                    throw new DllNotFoundException($"MuJoCo 3.14.0 native library is missing: {expectedPrimary}");
                 }
                 using (var stream = File.OpenRead(path))
                 {
@@ -62,6 +63,53 @@ internal static unsafe class MujocoNative
             if (numeric != ExpectedNumericVersion || reported != ExpectedVersion)
             {
                 throw new InvalidOperationException($"MuJoCo native version mismatch: expected {ExpectedVersion} ({ExpectedNumericVersion}), found {reported} ({numeric}).");
+            }
+        }
+    }
+
+    internal static string? FindNativeLibraryPath(string? baseDirectory, string? processPath)
+    {
+        var baseDir = NormalizeDirectory(baseDirectory);
+        var processDir = NormalizeDirectory(
+            !string.IsNullOrWhiteSpace(processPath) ? Path.GetDirectoryName(processPath) : null);
+
+        foreach (var candidate in EnumerateCandidates(baseDir, processDir))
+        {
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+        return null;
+
+        static IEnumerable<string> EnumerateCandidates(string? appBase, string? procDir)
+        {
+            if (!string.IsNullOrWhiteSpace(appBase))
+            {
+                yield return Path.Combine(appBase, "runtimes", "win-x64", "native", "mujoco.dll");
+                yield return Path.Combine(appBase, "mujoco.dll");
+            }
+            if (!string.IsNullOrWhiteSpace(procDir)
+                && !string.Equals(procDir, appBase, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return Path.Combine(procDir, "runtimes", "win-x64", "native", "mujoco.dll");
+                yield return Path.Combine(procDir, "mujoco.dll");
+            }
+        }
+
+        static string? NormalizeDirectory(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                return null;
+            }
+            try
+            {
+                return Path.GetFullPath(dir);
+            }
+            catch (Exception)
+            {
+                return null;
             }
         }
     }

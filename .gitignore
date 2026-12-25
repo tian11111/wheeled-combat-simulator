@@ -1,6 +1,8 @@
 # Build outputs
 [Bb]in/
 [Oo]bj/
+# Packaged Windows executables and portable zip bundles
+/dist/
 
 # Generated replay files and local evaluation artifacts — never commit
 # (see design.md "Replay and Diagnostics"; replays are reproducible from

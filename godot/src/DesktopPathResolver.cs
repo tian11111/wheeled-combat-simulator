@@ -10,6 +10,71 @@ namespace Sim.GodotShell;
 
 public static class DesktopPathResolver
 {
+    /// <summary>判断是否为 Godot 虚拟路径（res:// 或 user://）。</summary>
+    public static bool IsGodotVirtualPath(string? path)
+        => !string.IsNullOrEmpty(path)
+            && (path.StartsWith("res://", StringComparison.Ordinal)
+                || path.StartsWith("user://", StringComparison.Ordinal));
+
+    /// <summary>默认外观偏好文件路径：开发态沿用 res://，导出态改用可写 user://。</summary>
+    public static string DefaultRobotModelsPath(bool isExported)
+        => isExported ? "user://robot-models.json" : "res://robot-models.json";
+
+    /// <summary>
+    /// 解析桌面端外部数据根目录（scenarios / vehicles / rigs 等）：
+    /// - 开发态（isExported=false）：返回 res:// 的父目录（即仓库根）；
+    /// - 导出态（isExported=true）：优先 exe 同级目录（若含 scenarios/ 或 vehicles/），
+    ///   否则回退检查 exe 上级目录，仍无则返回 exe 同级目录。
+    /// </summary>
+    public static string ResolveDataRoot(bool isExported, string? resRootPath, string? executablePath)
+    {
+        if (!isExported)
+        {
+            if (!string.IsNullOrWhiteSpace(resRootPath))
+            {
+                return Path.GetFullPath(Path.Combine(resRootPath, ".."));
+            }
+            var fallbackDir = TryGetDirectory(executablePath);
+            return fallbackDir ?? Environment.CurrentDirectory;
+        }
+
+        var exeDir = TryGetDirectory(executablePath);
+        if (string.IsNullOrWhiteSpace(exeDir))
+        {
+            return Environment.CurrentDirectory;
+        }
+        if (HasDataMarker(exeDir))
+        {
+            return exeDir;
+        }
+        var parentDir = Directory.GetParent(exeDir)?.FullName;
+        if (!string.IsNullOrWhiteSpace(parentDir) && HasDataMarker(parentDir))
+        {
+            return parentDir;
+        }
+        return exeDir;
+    }
+
+    private static string? TryGetDirectory(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+        try
+        {
+            return Path.GetDirectoryName(Path.GetFullPath(filePath));
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool HasDataMarker(string dir)
+        => Directory.Exists(Path.Combine(dir, "scenarios"))
+            || Directory.Exists(Path.Combine(dir, "vehicles"));
+
     /// <summary>
     /// 按「绝对路径 → CWD → 仓库根」解析已有文件路径；两处都不存在时返回 CWD 绝对路径
     /// 供后续 IO 报清晰错误。
