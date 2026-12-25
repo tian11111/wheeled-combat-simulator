@@ -66,6 +66,8 @@ godot/robot-models.json
 /.codex/
 /.agents/
 /.learnings/
+/.agent/
+/.mimosa/
 
 # Local operator-built vehicle collision packs (keep private CAD/STL models local;
 # only the 3 reference packs v2-real / wedge-low / scoop-wide are tracked in git)

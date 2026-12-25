@@ -29,6 +29,11 @@ dotnet run --project src/Sim.Cli -- match --seed 42 \
   --controller-us "python -X utf8 controllers/realistic_example_controller.py" \
   --builtin-them guardian --obs-mode-us realistic --camera-us mbri_yolo8 --dr mild
 
+# 指定默认参考 3D 物理碰撞包与传感器装配清单(vehicle-pack-v1 / vehicle-rig-v1)
+dotnet run --project src/Sim.Cli -- match --seed 42 \
+  --scenario scenarios/wushu-ring-2026-mujoco-v2.json \
+  --vehicle-pack-us scoop-wide --rig-us rigs/wheeled-combat-11.json
+
 # 录制并校验回放(确定性证据)
 dotnet run --project src/Sim.Cli -- replay-record --seed 42 --out replays/seed-42.json
 dotnet run --project src/Sim.Cli -- replay-check replays/seed-42.json
@@ -45,13 +50,14 @@ dotnet run --project src/Sim.Cli -- sensor-calibration import --data-dir <MBri/d
 （`antiStallBladeAmp` 默认 0.006 m，**0=关闭逐位恢复旧行为**，周期 2.1/2.7 s；有意偏差，
 见 `docs/PORTING_NOTES.md`）。
 
-## 强化学习试点（SCORE_BLOCK，离线）
+## 强化学习（SCORE_BLOCK / 端到端全赛程，离线）
 
-`controllers/score_block_rl/` 提供官方 MuJoCo 场景的 Gymnasium 环境、Stable-Baselines3 PPO 训练和配对评测。11 维观测包含仿真真值块坐标，训练出的模型不能直接用于真机，也不会替换默认 FSM。完整复现命令见[训练与评测说明](controllers/score_block_rl/README.md)。
+`controllers/score_block_rl/` 与 `tools/rl-bridge/` 提供基于官方 MuJoCo 场景的 Gymnasium 训练环境、Stable-Baselines3 PPO 训练、配对评测与桌面端推理桥接，完整复现命令见[训练与评测说明](controllers/score_block_rl/README.md)。
 
-当前试点采用单环境、小型 MLP；MuJoCo 仿真在 .NET 进程中运行，每步通过 JSONL 与 Python 通信。Stable-Baselines3 自动选择策略网络设备，已有训练记录为 CPU。GPU 只可能加速网络计算，无法加速这部分仿真和通信；项目尚未做 CPU/GPU 同条件性能对比。设备检查方法见上述训练文档。
-
-split v3 的单次盲验**未通过**：PPO 取得 2 次锁定目标真实 `BlockScore`，同入口 FSM 取得 6 次；我方掉台为 25 次，对照 FSM 的 29 次。详情见[验收报告](.trellis/tasks/archive/2026-09/09-26-score-block-v3-edge-speed-retrain/report.md)。此后 v4 轮五训练 seed 开发集 **3/5**，低于 4/5 直接冻结门槛，归档为**负面基线**：未冻结候选、`final_holdout_v4` 未打开（0 消耗，[v4 多训练 seed 报告](.trellis/tasks/archive/2026-09/09-27-rl-v4-split-multiseed/report.md)）；奖励归因门控变体三 seed 筛查 1/3 停止（[报告](.trellis/tasks/archive/2026-09/09-27-rl-v4-reward-credit/report.md)）；v5 台沿风险轮在训练前 No-Go（零训练消耗，[报告](.trellis/tasks/archive/2026-09/09-28-rl-v5-edge-risk/report.md)）。两次奖励侧修法均被数据否定，盲集 `final_holdout_v4` 仍未打开。
+- **观测与动作档位**：支持 11 维 v1、26 维 v2 以及 v4 端到端全赛程档位（`v4_e2e`：42 维 × `FrameStack(4)` = 168 维输入、`normalized_v2` 归一化动作空间与台沿护盾）。
+- **训练与评测链路**：支持行为克隆（BC）热启动 + PPO 精调、领域随机化（`--dr`）、自动配对评测、回放导出，以及共用 `vehicle-rig-v1` 装配清单（`--rig-us` / `--rig-them`）。
+- **桌面端联调**：`tools/rl-bridge/rl_desktop_runner.py` 支持 `t=0` 端到端 RL 接管，并可配置增益块清空后的回退策略（保持 RL 或交回 FSM）。
+- **约束说明**：本地训练产物与权重存放在 `.sim_runs/`（已 `.gitignore`，不入库）；当前策略输入含仿真侧观测状态，**不能直接部署到真机**，且变更物理参数或车辆模型后需要重新训练或微调。
 
 ## 桌面端(Godot 4 .NET)
 
@@ -66,10 +72,14 @@ godot --path godot -- --scenario-path scenarios/wushu-ring-2026.json      # 加�
 
 桌面端采用统一深色精密赛控台（`UiTheme.cs`）视觉体系，覆盖四块核心界面：
 
-- **比赛主界面与回放**：顶部居中赛况条（模式、阶段胶囊、等宽比分与倒计时）、左上双车遥测与明细卡、右上全按钮化操作台（发令/暂停/重置/蓝红重启/镜头/编辑/调试 F3/打开回放/一键后台确定性「推演回放」/设置/复盘，同时保留全部快捷键）、左下可折叠实时事件流、右下可折叠 14 路传感器调试表与底部单色回放控制条（含一键保存回放）。
+- **比赛主界面与回放**：顶部居中赛况条（模式、阶段胶囊、等宽比分与倒计时）、左上双车遥测与明细卡、右上全按钮化操作台（发令/暂停/重置/蓝红重启/镜头/编辑/调试 F3/打开回放/一键后台确定性「推演回放」/设置/复盘，同时保留全部快捷键）、左下可折叠实时事件流、右下可折叠传感器调试表与底部单色回放控制条（含一键保存回放）。
 - **布局编辑模式（`E` 键）**：单行纤细顶栏 + 底部居中浮动上下文工具胶囊（`+ 添加块 B`、`切类型 K`、`删除块 Del`、`吸附 S`、`±5° 旋转`），支持鼠标点选拖动、网格吸附、Ctrl+Z/Y 撤销重做以及保存/重载 `arena-layout-v1` JSON；机器人可导入 `.glb/.gltf` 外观模型（仅渲染层）。
 - **系统设置弹窗（`F10`）**：宽屏左侧三分组导航栏（7 个配置页签，窄屏自动切回顶部横条），支持显示与窗口、全部已登记仿真参数、外部 Python/C# JSONL 控制器、小车/传感器/外观、视觉源、能量块及比赛场景覆盖；显示设置即时生效，其余设置应用后自动重开当前对局（回放/布局编辑中挂到下一场或 F5）。
-- **实车记录复盘**：独立只读查看巡台 CSV、`real-match-v1` JSON 位姿投影、灰度/铲下采样曲线及人工静止区间参考点；打开期间临时隐藏冻结的原比赛 HUD 并在顶部居中显示复盘模式条，绝不驱动仿真内核（详见 [`docs/REAL_MATCH_REVIEW.md`](docs/REAL_MATCH_REVIEW.md)）。
+- **实车记录复盘**：独立只读查看多格式实车日志与 `real-match-v1` JSON，支持 3D 战术轨迹投影、时间轴同步灰度/铲下波形曲线及人工静止区间参考点；打开期间临时隐藏冻结的原比赛 HUD 并在顶部居中显示复盘模式条，绝不驱动仿真内核（详见 [`docs/REAL_MATCH_REVIEW.md`](docs/REAL_MATCH_REVIEW.md)）。
+- **3D 传感器装配与碰撞体微调工作台**：独立全屏 3D 转台摄影棚，顶部可一键切换两种模式，直接从 `F10` 小车页入口打开：
+  - **传感器装配（`vehicle-rig-v1`）**：可视化增删、表面吸附、3D Gizmo 拖拽与左右镜像 11/14 路传感器，实时预览 5DoF 模拟相机视锥与台面交线，支持一键复制 Python 常量；与 `Sim.Cli` 和 RL 训练共用 `rigs/*.json` 与 `tools/rig/sim_rig.py`。
+  - **碰撞体微调（`vehicle-pack-v1`）**：对凸块 STL 做平移/旋转/缩放、四轮左右对称联动与车底配重微调，带实时最低离地间隙三级校验与 64 步撤销/重做；保存或应用时烘焙二进制 STL 并重算 `footprint2d` 到独立目录（不覆盖内置参考包）。
+- **多车型 3D 物理碰撞包（`vehicle-pack-v1`）与 `F3` 调试**：`F10` 支持分角色选择内置默认参考包（`v2-real` / `wedge-low` / `scoop-wide`）或本地自定义目录，以及观测隔离、5DoF 相机预设与 DR 档位；`F3` 调试叠加层同步绘制双方碰撞凸块锐边线框、四轮轮廓、5DoF 相机视锥与实时传感器读数表。
 
 | 系统设置（左侧分组导航） | 布局编辑器（单行顶栏 + 底部工具胶囊） |
 | :---: | :---: |
@@ -103,15 +113,23 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 | 路径 | 内容 |
 | --- | --- |
 | `src/Sim.Core` | 确定性比赛内核（规则/物理/传感器/事件/快照），无引擎依赖 |
-| `src/Sim.Protocol` | 版本化协议 DTO 与 JSON 校验（含 telemetry-v1 遥测契约） |
+| `src/Sim.Mujoco` | MuJoCo 3D 物理后端、碰撞包加载/保存与内置默认几何资产 |
+| `src/Sim.Protocol` | 版本化协议 DTO 与 JSON 校验（含 `telemetry-v1` / `vehicle-rig-v1` / `vehicle-pack-v1` 契约） |
+| `src/Sim.Hosting` | CLI/Godot 共用的场景、碰撞包与装配清单发现/持久化服务 |
+| `src/Sim.VisionReplay` | 视觉回放证据包与多格式日志方言解析 |
 | `src/Sim.Controller` | CLI/Godot 共用的外部控制器 JSONL stdio 桥（每角色/每场独立进程） |
-| `src/Sim.Cli` | 无头评测/回放 + Python 进程适配器 + `calibrate` 离线标定 |
+| `src/Sim.Cli` | 无头评测/回放/RL 环境宿主 + Python 进程适配器 + `calibrate` 离线标定 |
 | `src/Sim.Calibration` | 纯标定库（物理拟合器/mount 门控评估/传感器回放评估器/报告指纹），无 IO 副作用于内核 |
 | `src/Sim.Tests` | xUnit 回归 |
-| `godot/` | Godot 4 .NET 桌面壳（已编译验证，见 `godot/README.md`） |
-| `controllers/` | 示例外部策略（`example_controller.py` 与纯感知标杆 `realistic_example_controller.py`） |
+| `godot/` | Godot 4 .NET 桌面壳（含 3D 传感器装配与碰撞体微调工作台，见 `godot/README.md`） |
+| `vehicles/` | 3 套默认参考 3D 物理碰撞包（`v2-real` / `wedge-low` / `scoop-wide`）；本地自定义包已 gitignore |
+| `rigs/` | 内置传感器装配模板（`wheeled-combat-11.json` / `legacy-14.json`） |
+| `controllers/` | 示例外部策略（`example_controller.py` / `realistic_example_controller.py`）与 `score_block_rl/` |
 | `scripts/` | 桌面端一键启动与环境自检脚本（`run-desktop.ps1`） |
 | `scenarios/` | 固定布局回归场景与 `scenarios/sparring/` 非对称陪练模板 |
+| `tools/rig/` | `vehicle-rig-v1` Python SDK 与自测（`sim_rig.py` / `selftest.py`） |
+| `tools/rl-bridge/` | 桌面端与 CLI 共用的 RL 推理桥接脚本（`rl_desktop_runner.py`） |
+| `tools/mesh/` | 碰撞包 STL 切片构建与自测工具 |
 | `tools/gauntlet/` | 一键多对手 × 红蓝换边 × DR × 多硬件对比矩阵轮巡压测与失败回放聚合脚本 |
 | `telemetry/` | 真机遥测实验规范与模板（数据在 `telemetry/data/`，不入库） |
 | `replays/` | 回放文件（不入库） |
@@ -130,36 +148,32 @@ godot --headless --path godot -- --parity-check ../replays/godot-parity-seed42.j
 
 ## 已知局限
 
-以下是项目的真实能力边界（2026-12-17 核对），按对用户的影响排序：
+以下是项目的真实能力边界（2026-12-25 核对），按对用户的影响排序：
 
-**强化学习（试点）**
+**强化学习**
 
-- RL 策略整体仍**不敌内置 FSM**：历史多轮训练的盲验/门槛未通过（详见上文 RL 试点小节与归档报告）。物理域校准后所有旧 checkpoint 失效；最新探索轮（随机块域随机化 + aggression 奖励变体）产出了项目首个过 gate 的 checkpoint（推块数追平 FSM、掉台更少），但训练后期会衰减回"保台读秒"的保守策略，奖励侧修法已确认收益递减，根治需要行为克隆热启动等结构手段（未立项）。
-- RL 的 11 维观测包含仿真真值块坐标（特权状态），训练出的策略**不能直接部署到真机**；桌面端已将「外部全赛程（Manual）」与「外部 RL 展演（SCORE_BLOCK）」拆分为独立档位，其中 RL 展演仍只在 MuJoCo 场景可用（legacy 场景明确拒绝并回退内置 FSM）。
-- RL 与物理参数强耦合：物理标定/模型一变，旧 checkpoint 全部失效，需要重训（2026-10 已发生一次）。
+- 已实现行为克隆（BC）热启动、台沿护盾、端到端全赛程训练（`v4_e2e`、`FrameStack(4)`）与桌面端联调，但与物理参数和车辆几何强耦合：物理标定或车型变化后旧 checkpoint 需要重新训练或微调。
+- 当前 RL 输入仍包含仿真侧观测状态，训练出的策略**不能直接部署到真机**。
 
 **上台与运动保真度**
 
-- 登台/爬沿模拟保真度边界：v2 真车场景自 2026-12-17 起通过每子步航向不变的轮-地各向异性接触帧对齐（纵向 6.0 / 侧向 0.60，工程初值）把满 duty 原地转向率恢复至 ~2.56 rad/s（贴近实车 ~2.4 rad/s 锚点）并支持 0–12 块布局，v2 零指令 5 s 出生静漂实测 ~1 mm；但登台仍依赖 20° 工程缓坡而非 6 cm 直角台阶真实爬沿机构，且所有 MuJoCo 接触参数、模拟车载相机预设、里程计漂移系数与领域随机化（DR）区间均为工程参数化模型、尚未经真机留出遥测晋升 `fidelity.json`。
-- legacy（默认）是 2D 简化物理：无翻覆/侧倾自由度；MBri 控制器的"倒车登台"是脚本化平移上台，不是真实爬沿动力学。
-- MuJoCo 最坏对撞仍有 ~27 mm 残余压入（接触参数扫描确认调不掉，需进一步接触模型工作）；v1 工程几何场景在走道角落仍保留历史记录的出生接触残余。
+- MuJoCo 后端已启用每子步航向不变的轮-地各向异性接触、3 级接触优先级、多凸块跨车接触过阻尼、块-块间接接触归属传播与翻车门控（支持 0–12 块布局）；但登台仍依赖 20° 工程缓坡而非 6 cm 直角台阶真实爬沿机构，且所有 MuJoCo 接触参数、模拟车载相机预设、里程计漂移系数与领域随机化（DR）区间均为工程参数化模型，尚未经真机留出遥测晋升 `fidelity.json`。
+- legacy（默认）是 2D 简化物理：无翻覆/侧倾自由度；其"倒车登台"是脚本化平移上台，不是真实爬沿动力学。
 
 **控制器**
 
-- 内置 MBri 控制器（可选档）回台率有限：MuJoCo 下中位 50%（legacy 对照 67%），台角/围栏卡位残例存在。
+- 内置 MBri 控制器（可选档）已接入倾覆门控与尾进回台逻辑，但在复杂台角/围栏卡位场景下仍可能存在残例。
 
 **车辆建模与传感器适配（每车不同，机制已参数化）**
 
-- 车辆建模分两档：v1 为工程几何（盒体+铲斗+圆柱轮）；v2 真车为 `装配.glb` 实测 mesh（轮距/轮心/质心配重均实测锚点）。
-- 传感器按**车辆 profile 参数化**：每车通过 `sensors: {id}` 选择传感器档（内置 `legacy14` 兼容档 / `wheeledCombat11` 真车 11 路档，或自定义通道 JSON），每个通道带安装位置（纵向/横向/离地高度/朝向/视场角/量程）——观测里的 `sensorLayout` + `rawSensors` 即按车给出，采样按安装位置投影。
-- 置信度如实分级：`wheeledCombat11` 的对角/铲下/铲前通道为装配.glb 光电节点实测坐标（`tools/mesh/sensor_mounts.json`），**底盘灰度 4 路为工程兜底（低置信）**；`legacy14` 是兼容档、非任何真车；MBri 的灰度/红外走标定换算层（结构忠实、数值近似）。
-- 读数本身仍是解析投影近似（非物理光学仿真）：遮挡/散射/噪声不建模。
+- 仓库内置 3 套默认参考 3D 物理碰撞包（`v2-real` / `wedge-low` / `scoop-wide`），也支持通过 `vehicle-pack-v1` 加载本地自定义碰撞包目录（本地自定义包不入库）；桌面端工作台支持对凸块 STL、四轮和配重进行可视化微调并烘焙导出到独立目录。
+- 传感器按 `vehicle-rig-v1` 参数化（内置 `legacy-14` / `wheeled-combat-11` 及自定义 JSON），每个通道带安装位置（纵向/横向/离地高度/朝向/视场角/量程）；观测中的 `sensorLayout` + `rawSensors` 即按车给出。
+- 读数本身仍是解析投影近似（非物理光学仿真）：遮挡、散射与光学噪声暂不建模。
 
 **感知与保真度等级**
 
 - **真机保真度未晋升**：`fidelity.json` 只到"场地布局已验证；摩擦/碰撞/堵转/登台未标定"，真机遥测采集尚未执行——模拟成绩不能当真机成绩引用。
-- **视觉是半特权管线**：桌面 vision live 吃 CSV 帧回放/投影桥（观测里的 `objects` 坐标是仿真真值包装，非真实相机检测）；真实相机 + YOLO 推理的端到端尚未在桌面完整目检。
-- **传感器是解析投影**：灰度/红外是平面几何投影近似，不是真实传感器仿真；MBri 灰度标定为"结构忠实、数值近似"层（真车非线性与噪声不建模）。
+- **视觉仍为几何/回放模拟**：5DoF 模拟车载相机已支持视锥与台面交线投影，桌面 vision live 支持 CSV 帧回放/投影桥，但真实相机 + YOLO 推理的桌面端 1× 实况闭环尚待接入（见 GitHub Issue `#22`）。
 
 **确定性契约**
 
