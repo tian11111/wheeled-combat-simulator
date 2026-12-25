@@ -126,4 +126,136 @@ public class IncapacitatedTests
 
         Assert.DoesNotContain(engine.Events.Events, e => e.Kind == EventKind.Incapacitated);
     }
+
+    [Fact]
+    public void MbriFlippedRobot_EntersIncapacitatedAtHalfSecond_AndAutoRestartsWithFreshStartReverse()
+    {
+        var scenario = new Scenario
+        {
+            Seed = 11,
+            Physics = new PhysicsSpec { Backend = PhysicsSpec.Mujoco, ModelVersion = PhysicsSpec.MujocoModelV2 },
+            Blocks = OfficialLayout.Blocks,
+            Vehicles = new Dictionary<string, VehicleProfile>(StringComparer.Ordinal)
+            {
+                [RoleNames.Us] = VehicleProfile.Default,
+                [RoleNames.Them] = VehicleProfile.Default with { Controller = VehicleControllers.Mbri },
+            },
+        };
+        var backend = new FlipStubBackend();
+        using var engine = new MatchEngine(scenario, visionAdapter: null, physicsFactory: new FlipStubFactory(backend));
+        engine.Arm();
+
+        // 先直立跑 1 tick，确认 MBri 处于 START_REVERSE。
+        engine.Tick();
+        Assert.Equal("开局后退上台", engine.Them.Fsm.Action);
+
+        // 连续翻覆 9 tick（0.45s）：尚未触发倾覆门控，仍由 MBri 控制。
+        backend.ThemFlipped = true;
+        for (var i = 0; i < 9; i++)
+        {
+            engine.Tick();
+            Assert.False(engine.Them.Fsm.FlipLatched);
+            Assert.NotEqual(FsmState.Incapacitated, engine.Them.Fsm.State);
+        }
+
+        // 第 10–11 tick（0.50s，兼容 IEEE 754 0.05 浮点累加 0.49999999999999994）：进入 INCAPACITATED 并停轮。
+        var latched = false;
+        for (var i = 0; i < 2; i++)
+        {
+            engine.Tick();
+            if (engine.Them.Fsm.FlipLatched)
+            {
+                latched = true;
+                break;
+            }
+        }
+        Assert.True(latched, "翻覆满 0.5s（≤11 tick）后应进入 INCAPACITATED");
+        Assert.Equal(FsmState.Incapacitated, engine.Them.Fsm.State);
+        Assert.Equal(0.0, engine.Them.V);
+        Assert.Equal(0.0, engine.Them.W);
+        Assert.Contains(engine.Events.Events, e => e.Kind == EventKind.Incapacitated && e.Msg.StartsWith("[mbri]"));
+
+        // 继续保持翻覆满 5.5s（FlipEnterSeconds + AutoRestartSeconds = 110 tick，含浮点累积余量至多 +3 tick）。
+        var restarted = false;
+        for (var i = 0; i < 103; i++)
+        {
+            engine.Tick();
+            if (engine.Events.Events.Any(e => e.Kind == EventKind.Restart && e.Msg.StartsWith("[mbri]")))
+            {
+                restarted = true;
+                break;
+            }
+        }
+        Assert.True(restarted, "翻覆超时后应自动重启并记录 [mbri] Restart 事件");
+        Assert.Equal(3.0, engine.Scores.Us);
+        Assert.Equal(3.0, engine.RestartPenalties.Them);
+        Assert.False(engine.Them.Fsm.FlipLatched);
+        Assert.Equal(0.0, engine.Them.Fsm.FlipT);
+        Assert.Equal("开局后退上台", engine.Them.Fsm.Action);
+        Assert.True(engine.Them.V < 0.0, "重启后的新 MBri 实例应立即执行 START_REVERSE 倒车");
+        Assert.Equal(scenario.Field.Starts[RoleNames.Them].X, engine.Them.X, 9);
+        Assert.Equal(scenario.Field.Starts[RoleNames.Them].Y, engine.Them.Y, 9);
+    }
+
+    [Fact]
+    public void MbriFlippedRobot_UprightBeforeAutoRestart_ResumesMbriControlWithoutPenalty()
+    {
+        var scenario = new Scenario
+        {
+            Seed = 11,
+            Physics = new PhysicsSpec { Backend = PhysicsSpec.Mujoco, ModelVersion = PhysicsSpec.MujocoModelV2 },
+            Blocks = OfficialLayout.Blocks,
+            Vehicles = new Dictionary<string, VehicleProfile>(StringComparer.Ordinal)
+            {
+                [RoleNames.Us] = VehicleProfile.Default,
+                [RoleNames.Them] = VehicleProfile.Default with { Controller = VehicleControllers.Mbri },
+            },
+        };
+        var backend = new FlipStubBackend();
+        using var engine = new MatchEngine(scenario, visionAdapter: null, physicsFactory: new FlipStubFactory(backend));
+        engine.Arm();
+
+        backend.ThemFlipped = true;
+        for (var i = 0; i < 12; i++) // 0.60s → 已进入 INCAPACITATED
+        {
+            engine.Tick();
+        }
+        Assert.True(engine.Them.Fsm.FlipLatched);
+        Assert.Equal(FsmState.Incapacitated, engine.Them.Fsm.State);
+
+        // 恢复直立满 0.50s（10–11 tick，兼容 0.05 浮点累加）：解除门闩并交还 MBri 控制，无重启判罚。
+        backend.ThemFlipped = false;
+        for (var i = 0; i < 11; i++)
+        {
+            engine.Tick();
+        }
+        Assert.False(engine.Them.Fsm.FlipLatched);
+        Assert.Equal(0.0, engine.RestartPenalties.Them);
+        Assert.Contains(engine.Events.Events, e => e.Kind == EventKind.Recover && e.Msg == "[mbri] 车体恢复直立 → 恢复控制");
+        Assert.Equal("开局后退上台", engine.Them.Fsm.Action);
+        Assert.True(engine.Them.V < 0.0);
+    }
+
+    private sealed class FlipStubFactory(FlipStubBackend backend) : IPhysicsBackendFactory
+    {
+        public IPhysicsBackend Create(PhysicsBackendContext context) => backend;
+    }
+
+    private sealed class FlipStubBackend : IPhysicsBackend
+    {
+        public bool ThemFlipped { get; set; }
+        public string BackendId => PhysicsSpec.Mujoco;
+        public string? EngineVersion => "stub";
+        public string? ModelSha256 => "stub";
+        public bool Step(double dt) => false;
+        public bool OnStage(RobotRuntime robot) => false;
+        public bool HangOn(RobotRuntime robot) => false;
+        public bool FullOn(RobotRuntime robot) => false;
+        public bool IsFlipped(RobotRuntime robot) => !robot.IsUs && ThemFlipped;
+        public SensorProbe? ProbeRay(ProbeQuery query) => null;
+        public double ProbeGround(GroundQuery query) => 0;
+        public void ResetRobot(RobotRuntime robot) { }
+        public PhysicsPoses? BuildPhysicsPoses() => null;
+        public void Dispose() { }
+    }
 }

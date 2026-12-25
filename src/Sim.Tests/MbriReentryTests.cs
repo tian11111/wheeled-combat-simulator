@@ -1,4 +1,5 @@
 using Sim.Core;
+using Sim.Hosting;
 using Sim.Protocol;
 
 namespace Sim.Tests;
@@ -464,6 +465,131 @@ public sealed class MbriReentryTests
         var remount = re.Update(DarkGray(), IrNone(), AnalogCenter(), t0 + 176);
         Assert.Equal("REMOUNT", remount.State);
         Assert.Equal("倒车完成（前头红外无值），仍掉台，回台冲台 1/3", remount.Reason);
+    }
+
+    [Fact]
+    public void TailFirstRemount_Turns180ThenReversesAndHoldsInwardMargin()
+    {
+        var re = new MbriReentry(TickSeconds, remountSeconds: 3.95, tailFirstRemount: true);
+        Warmup(re);
+        var t0 = TriggerFall(re, IrNone() with { Front = true }, 3);
+        Assert.Equal("ADC_CORRECT", re.Update(DarkGray(), IrNone() with { Front = true }, AnalogCenter(), t0 + 1).State);
+        // t0+1 为第 1 帧，t0+9 第 9 帧就绪并计确认 1/3，t0+10 确认 2/3，t0+11 确认 3/3 进 REVERSE。
+        for (long i = 2; i <= 10; i++)
+        {
+            _ = re.Update(DarkGray(), IrNone() with { Front = true }, AnalogCenter(), t0 + i);
+        }
+        var reverseStart = re.Update(DarkGray(), IrNone() with { Front = true }, AnalogCenter(), t0 + 11);
+        Assert.Equal("REVERSE", reverseStart.State);
+        // 3D 模式下仍掉台且 !ir.Front：至少退离 0.6s（12 tick）后才进入掉头。
+        for (long i = 1; i <= 11; i++)
+        {
+            var hold = re.Update(DarkGray(), IrNone(), AnalogCenter(), t0 + 11 + i);
+            Assert.Equal("REVERSE", hold.State);
+        }
+        var turn = re.Update(DarkGray(), IrNone(), AnalogCenter(), t0 + 23);
+        Assert.Equal("REMOUNT_TURN_180", turn.State);
+        // 180° 标定时长 1.2s = 24 tick（t0+23..t0+46）。
+        for (long i = 1; i <= 23; i++)
+        {
+            Assert.Equal("REMOUNT_TURN_180", re.Update(DarkGray(), IrNone(), AnalogCenter(), t0 + 23 + i).State);
+        }
+        var remount = re.Update(DarkGray(), IrNone(), AnalogCenter(), t0 + 47);
+        Assert.Equal("REMOUNT", remount.State);
+        Assert.Equal(-MbriReentry.RemountSpeed, remount.Left);
+        Assert.Equal(-MbriReentry.RemountSpeed, remount.Right);
+        // 灰度刚恢复台面值（t0+48 中值滞后，t0+49 起 !Fall）：继续倒车 12 tick 裕度后再释放回 WAIT。
+        Assert.Equal("REMOUNT", re.Update(CenterGray(), IrNone(), AnalogCenter(), t0 + 48).State);
+        for (long i = 0; i < MbriReentry.TailFirstRemountHoldTicks - 1; i++)
+        {
+            var r = re.Update(CenterGray(), IrNone(), AnalogCenter(), t0 + 49 + i);
+            Assert.Equal("REMOUNT", r.State);
+            Assert.Equal(-MbriReentry.RemountSpeed, r.Left);
+        }
+        var done = re.Update(CenterGray(), IrNone(), AnalogCenter(), t0 + 49 + MbriReentry.TailFirstRemountHoldTicks - 1);
+        Assert.Equal("WAIT", done.State);
+
+        // 低速底盘（0.408 m/s）下 REMOUNT_TURN_180 应等比拉长到 30 tick（1.50s）。
+        var reSlow = new MbriReentry(TickSeconds, remountSeconds: 3.95, tailFirstRemount: true, vehicleMaxSpeed: 0.408);
+        Warmup(reSlow);
+        var ts = TriggerFall(reSlow, IrNone() with { Front = true }, 3);
+        for (long i = 1; i <= 11; i++)
+        {
+            _ = reSlow.Update(DarkGray(), IrNone() with { Front = true }, AnalogCenter(), ts + i);
+        }
+        for (long i = 1; i <= 12; i++)
+        {
+            _ = reSlow.Update(DarkGray(), IrNone(), AnalogCenter(), ts + 11 + i);
+        }
+        Assert.Equal("REMOUNT_TURN_180", reSlow.State);
+        for (long i = 1; i <= 29; i++)
+        {
+            Assert.Equal("REMOUNT_TURN_180", reSlow.Update(DarkGray(), IrNone(), AnalogCenter(), ts + 23 + i).State);
+        }
+        Assert.Equal("REMOUNT", reSlow.Update(DarkGray(), IrNone(), AnalogCenter(), ts + 53).State);
+    }
+
+    [Fact]
+    public void MujocoV2_TailFirstRemount_ClimbsBackOnto6cmStep()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "scenarios", "wushu-ring-2026-mujoco-v2.json")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+        var scenario = ProtocolJson.Deserialize<Scenario>(
+            File.ReadAllText(Path.Combine(dir!.FullName, "scenarios", "wushu-ring-2026-mujoco-v2.json")))!;
+        var starts = new Dictionary<string, Pose2>(scenario.Field.Starts, StringComparer.Ordinal)
+        {
+            // 南走道面向擂台：使用带独立前向墙红外("f", edge_target)的 Legacy14（真实 MBri reentry 依赖）。
+            [RoleNames.Us] = new Pose2 { X = 1.9, Y = 0.40, Th = Math.PI / 2 },
+        };
+        var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal)
+        {
+            [RoleNames.Us] = scenario.Vehicles[RoleNames.Us] with
+            {
+                Controller = VehicleControllers.Mbri,
+                Sensors = SensorProfiles.Legacy14,
+            },
+        };
+        scenario = scenario with
+        {
+            Seed = 11,
+            Field = scenario.Field with { Starts = starts },
+            Vehicles = vehicles,
+        };
+
+        using var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        var sawTurn180 = false;
+        var sawRemount = false;
+        var sawRecovered = false;
+        double maxY = engine.Us.Y;
+        for (var i = 0; i < 500 && !engine.Done; i++)
+        {
+            var snap = engine.Tick();
+            maxY = Math.Max(maxY, engine.Us.Y);
+            if (snap.Events is null)
+            {
+                continue;
+            }
+            foreach (var evt in snap.Events)
+            {
+                if (evt.Role != RoleNames.Us || evt.Msg is null)
+                {
+                    continue;
+                }
+                sawTurn180 |= evt.Msg.Contains("[mbri-reentry] REMOUNT_TURN_180", StringComparison.Ordinal);
+                sawRemount |= evt.Msg.Contains("[mbri-reentry] REMOUNT:", StringComparison.Ordinal);
+                // MbriFsm.TickFor 在 reentry 回 WAIT 后直接重置巡台并记 [mbri] WARMUP，不再调用 ApplyReentry。
+                sawRecovered |= sawRemount && evt.Msg.Contains("[mbri] WARMUP:", StringComparison.Ordinal);
+            }
+        }
+        Assert.True(sawTurn180, "MuJoCo 3D 面向台沿掉台时应进入 REMOUNT_TURN_180 掉头");
+        Assert.True(sawRemount, "掉头后应进入 REMOUNT 倒车冲台");
+        Assert.True(sawRecovered, "倒车冲台应成功检测到灰度恢复回台");
+        Assert.True(maxY >= 0.85, $"应爬回 6cm 台面并深入台内，实测 maxY={maxY:F3}");
     }
 
     [Fact]

@@ -112,6 +112,8 @@ public sealed class FsmRuntime
     public double FlipT;
     /// <summary>恢复直立持续时长(s), 用于离开 INCAPACITATED。</summary>
     public double UprightT;
+    /// <summary>是否因车体翻覆被倾覆门控接管（用于区分 MBri 的 SENSOR_STOP 失能态）。</summary>
+    public bool FlipLatched;
 }
 
 /// <summary>Hysteresis state of one sensor channel (per robot, keyed by channel id).</summary>

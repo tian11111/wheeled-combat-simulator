@@ -52,12 +52,15 @@ public partial class ArenaVisualizer : Node3D
     private Node3D? _themRoot;
     private MeshInstance3D? _usRing;
     private MeshInstance3D? _themRing;
+    private MeshInstance3D? _usShadow;
+    private MeshInstance3D? _themShadow;
     private MeshInstance3D? _usTeamStrip;
     private MeshInstance3D? _themTeamStrip;
     private float _blockSize = 0.15f;
     private StandardMaterial3D? _buffBlockMaterial;
     private StandardMaterial3D? _debuffBlockMaterial;
-    private StandardMaterial3D? _outBlockMaterial;
+    private StandardMaterial3D? _outBuffBlockMaterial;
+    private StandardMaterial3D? _outDebuffBlockMaterial;
     private StandardMaterial3D? _blockContactShadowMaterial;
     // 登台指示环的两种状态材质：懒创建一次，ApplyRobot 只切换指向（避免逐帧新建）。
     private StandardMaterial3D? _ringMaterialOn;
@@ -136,12 +139,14 @@ public partial class ArenaVisualizer : Node3D
             _usRoot.Name = "UsRobot";
             AddChild(_usRoot);
             _usRing = _usRoot.GetNodeOrNull<MeshInstance3D>("Ring");
+            _usShadow = _usRoot.GetNodeOrNull<MeshInstance3D>("ContactShadow");
             _usTeamStrip = _usRoot.GetNodeOrNull<MeshInstance3D>("TeamStrip");
 
             _themRoot = BuildRobot(ThemColor, themRadius);
             _themRoot.Name = "ThemRobot";
             AddChild(_themRoot);
             _themRing = _themRoot.GetNodeOrNull<MeshInstance3D>("Ring");
+            _themShadow = _themRoot.GetNodeOrNull<MeshInstance3D>("ContactShadow");
             _themTeamStrip = _themRoot.GetNodeOrNull<MeshInstance3D>("TeamStrip");
         }
     }
@@ -712,7 +717,8 @@ public partial class ArenaVisualizer : Node3D
             Height = 0.004f,
         }, RingOff);
         ring.Name = "Ring";
-        ring.Position = new Vector3(0, 0.002f, 0);
+        ring.TopLevel = true;
+        ring.Position = new Vector3(0, 0.003f, 0);
         root.AddChild(ring);
 
         // 接触阴影承载: 脚下半透明暗盘, 补足方向光阴影的近地贴合感
@@ -723,7 +729,7 @@ public partial class ArenaVisualizer : Node3D
             {
                 TopRadius = radius * 1.22f,
                 BottomRadius = radius * 1.22f,
-                Height = 0.0015f,
+                Height = 0.0006f,
             },
             MaterialOverride = new StandardMaterial3D
             {
@@ -733,9 +739,9 @@ public partial class ArenaVisualizer : Node3D
             },
         };
         shadow.Name = "ContactShadow";
-        // 抬到台面纹理平面 (PlatformHeight + 0.001) 之上、登台环 (0.002) 之下:
-        // 否则台上机器人的接触阴影盘会被台面顶面盖住, 恰好在最需要的位置失效。
-        shadow.Position = new Vector3(0, 0.0016f, 0);
+        shadow.TopLevel = true;
+        // TopLevel=true 下与 Ring 严格分层：supportY+0.00035 (顶面+0.00065) < Ring 底面+0.001。
+        shadow.Position = new Vector3(0, 0.00035f, 0);
         TagPrimitive(shadow);
         root.AddChild(shadow);
 
@@ -748,8 +754,8 @@ public partial class ArenaVisualizer : Node3D
 
     public void ShowFrame(RenderFrame frame)
     {
-        ApplyRobot(_usRoot, frame.Us, _usRing, _usTeamStrip, frame.Hud.T, 0f);
-        ApplyRobot(_themRoot, frame.Them, _themRing, _themTeamStrip, frame.Hud.T, Mathf.Pi);
+        ApplyRobot(_usRoot, frame.Us, _usRing, _usShadow, _usTeamStrip, frame.Hud.T, 0f);
+        ApplyRobot(_themRoot, frame.Them, _themRing, _themShadow, _themTeamStrip, frame.Hud.T, Mathf.Pi);
         EnsureBlockNodes(frame.Blocks.Count);
         for (var i = 0; i < frame.Blocks.Count && i < _blockNodes.Count; i++)
         {
@@ -779,8 +785,8 @@ public partial class ArenaVisualizer : Node3D
             // 材质在 EnsureBlockNodes 中缓存，不在 50 Hz 快照
             // 更新时重复创建 GPU 资源。
             node.MaterialOverride = block.Out
-                ? _outBlockMaterial
-                : block.Kind == "buff" ? _buffBlockMaterial : _debuffBlockMaterial;
+                ? (block.Kind == "buff" ? _outBuffBlockMaterial : _outDebuffBlockMaterial)
+                : (block.Kind == "buff" ? _buffBlockMaterial : _debuffBlockMaterial);
         }
         // 2026-10-04 布局可配置后块数会变少 (设置页改数量/编辑器删块): 上一帧更大
         // 布局留下的多余节点必须隐藏, 否则幽灵块以旧位置永远挂在场上
@@ -1394,7 +1400,7 @@ public partial class ArenaVisualizer : Node3D
     }
 
     private void ApplyRobot(Node3D? root, RobotVisual robot, MeshInstance3D? ring,
-        MeshInstance3D? teamStrip, double presentationTime, float breathingPhase)
+        MeshInstance3D? shadow, MeshInstance3D? teamStrip, double presentationTime, float breathingPhase)
     {
         if (root is null)
         {
@@ -1406,11 +1412,20 @@ public partial class ArenaVisualizer : Node3D
             root.Quaternion = ToGodotQuaternion(rotation);
         else
             root.Rotation = new Vector3(0, (float)(Math.PI / 2 - robot.Yaw), 0);
+        var supportY = robot.OnPlatform ? _platformTop : 0f;
         if (ring is not null)
         {
             // 登台指示: 在台上 = 绿色自发光状态灯; 不在台上 = 灰色哑光。
             // 材质缓存复用（与 EnsureBlockMaterials 同纪律），不逐帧新建。
             ring.MaterialOverride = robot.OnPlatform ? RingMaterialOn : RingMaterialOff;
+            // TopLevel=true: 直接使用世界坐标并保持水平，避免车体翻覆时绿盘斜插穿地或与底面 Z-fighting。
+            ring.Position = new Vector3((float)robot.Position.X, supportY + 0.003f, (float)robot.Position.Z);
+            ring.Rotation = Vector3.Zero;
+        }
+        if (shadow is not null)
+        {
+            shadow.Position = new Vector3((float)robot.Position.X, supportY + 0.00035f, (float)robot.Position.Z);
+            shadow.Rotation = Vector3.Zero;
         }
         if (teamStrip?.MaterialOverride is StandardMaterial3D stripMaterial)
         {
@@ -1435,7 +1450,7 @@ public partial class ArenaVisualizer : Node3D
                 // 自定义六面网格为每个面复制同一套 UV, 避免 BoxMesh 的面向
                 // 展开把图案旋转/镜像成不同方向。
                 Mesh = _energyBlockMesh,
-                MaterialOverride = _outBlockMaterial,
+                MaterialOverride = _outBuffBlockMaterial,
             };
             var shadow = new MeshInstance3D
             {
@@ -1455,10 +1470,11 @@ public partial class ArenaVisualizer : Node3D
         _debuffBlockTexture ??= LoadEnergyTexture(DebuffTexturePath);
         _buffBlockMaterial ??= MakeEnergyBlockMaterial(_buffBlockTexture, Colors.White);
         _debuffBlockMaterial ??= MakeEnergyBlockMaterial(_debuffBlockTexture, Colors.White);
-        // 出界块仍保留官方识别图案, 仅整体压暗表示它已离开本局有效区域;
+        // 出界块仍保留官方识别图案, 按类型各自压暗表示它已离开本局有效区域;
         // 不再绘制会被误认成规则图案的自制斜线/棋盘标记。
-        _outBlockMaterial ??= MakeEnergyBlockMaterial(_buffBlockTexture,
-            new Color(0.48f, 0.49f, 0.53f));
+        var outTint = new Color(0.48f, 0.49f, 0.53f);
+        _outBuffBlockMaterial ??= MakeEnergyBlockMaterial(_buffBlockTexture, outTint);
+        _outDebuffBlockMaterial ??= MakeEnergyBlockMaterial(_debuffBlockTexture, outTint);
     }
 
     private static Texture2D LoadEnergyTexture(string resourcePath)

@@ -90,6 +90,28 @@ public sealed class MbriFsmController
     /// <summary>开局后退时长（config.py START_REVERSE_SECONDS=1.8s）。</summary>
     public const double StartReverseSeconds = 1.8;
 
+    /// <summary>低速底盘补偿后的开局倒车时长上限（s），防止极端参数下无限倒车。</summary>
+    public const double MaxStartReverseSeconds = 6.0;
+
+    /// <summary>
+    /// 按车辆底盘极速补偿开局倒车时长：真车 1000 轮速对应名义速度 0.896 m/s；
+    /// 仅当车辆 <paramref name="vehicleMaxSpeed"/> 低于名义速度时等比拉长并封顶于
+    /// <see cref="MaxStartReverseSeconds"/>；legacy（maxSpeed=1.5）与缺省值原样返回 1.8s。
+    /// </summary>
+    public static double ComputeStartReverseSeconds(double? vehicleMaxSpeed)
+    {
+        if (vehicleMaxSpeed is not { } maxSpeed || !double.IsFinite(maxSpeed) || maxSpeed <= 0.0)
+        {
+            return StartReverseSeconds;
+        }
+        var nominalSpeed = StartReverseSpeed * MbriUnits.WheelSpeedK;
+        if (maxSpeed >= nominalSpeed)
+        {
+            return StartReverseSeconds;
+        }
+        return Math.Min(MaxStartReverseSeconds, StartReverseSeconds * (nominalSpeed / maxSpeed));
+    }
+
     /// <summary>数字红外位阈值（与内核 IrTrigger 约定同值，SimParameters.cs:15）。</summary>
     public const double IrBitThreshold = 0.35;
 
@@ -106,6 +128,7 @@ public sealed class MbriFsmController
 
     private readonly EventBus _events;
     private readonly double _tickSeconds;
+    private readonly double _startReverseSeconds;
     private MbriPatrol _patrol;
     private readonly MbriReentry _reentry;
     private readonly MbriHuntController _hunt;
@@ -148,7 +171,15 @@ public sealed class MbriFsmController
     /// <summary>回归接管电平（reentry 状态 ≠ WAIT 期间为 true；main.py _reentry_active）。</summary>
     public bool ReentryActive => _reentryActive;
 
-    public MbriFsmController(EventBus events, double tickSeconds = MbriUnits.DefaultTickSeconds)
+    /// <summary>本实例实际生效的开局倒车时长（s，按车辆 maxSpeed 补偿或显式覆盖）。</summary>
+    public double EffectiveStartReverseSeconds => _startReverseSeconds;
+
+    public MbriFsmController(
+        EventBus events,
+        double tickSeconds = MbriUnits.DefaultTickSeconds,
+        double? startReverseSeconds = null,
+        bool tailFirstRemount = false,
+        double? vehicleMaxSpeed = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         _events = events;
@@ -156,9 +187,15 @@ public sealed class MbriFsmController
         {
             throw new ArgumentOutOfRangeException(nameof(tickSeconds), "tickSeconds must be a positive finite number.");
         }
+        if (startReverseSeconds is { } sr && (!(sr > 0) || !double.IsFinite(sr)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(startReverseSeconds), "startReverseSeconds must be a positive finite number.");
+        }
         _tickSeconds = tickSeconds;
+        _startReverseSeconds = startReverseSeconds ?? StartReverseSeconds;
         _patrol = new MbriPatrol(tickSeconds);
-        _reentry = new MbriReentry(tickSeconds);
+        _reentry = new MbriReentry(tickSeconds, remountSeconds: _startReverseSeconds,
+            tailFirstRemount: tailFirstRemount, vehicleMaxSpeed: vehicleMaxSpeed);
         _hunt = new MbriHuntController(tickSeconds);
         _probe = new MbriProbeController(tickSeconds);
     }
@@ -189,18 +226,17 @@ public sealed class MbriFsmController
         {
             if (_startReverseUntilTick < 0)
             {
-                _startReverseUntilTick = tick + MbriUnits.SecondsToTicks(StartReverseSeconds, _tickSeconds);
-                Log(EventKind.Fsm, r, $"[mbri] START_REVERSE: 开局后退上台 ({StartReverseSpeed}×{StartReverseSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}s=" +
-                       $"{MbriUnits.SecondsToTicks(StartReverseSeconds, _tickSeconds)} tick 独占)",
+                _startReverseUntilTick = tick + MbriUnits.SecondsToTicks(_startReverseSeconds, _tickSeconds);
+                Log(EventKind.Fsm, r, $"[mbri] START_REVERSE: 开局后退上台 ({StartReverseSpeed}×{_startReverseSeconds.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture)}s=" +
+                       $"{MbriUnits.SecondsToTicks(_startReverseSeconds, _tickSeconds)} tick 独占)",
                     new { state = "START_REVERSE", reason = "开局后退上台", tick });
             }
             if (tick < _startReverseUntilTick)
             {
-                // 真车期间仍喂帧 patrol 预热（main.py:135-137），输出丢弃；
-                // reentry 只预热灰度滤波不推进状态机（批2 评审 finding 1：
-                // 仿真开场机器人在走道上是合法赛前位姿，逐字推进会在预热窗内
-                // 误判掉台并接管，窗后冻结至终场；main.py:136 的显式意图是滤波预热）。
-                _ = _patrol.Update(ReadPatrolGray(r), tick, healthy);
+                // 爬台期间仅预热 patrol 与 reentry 的灰度滤波窗，不推进状态机：
+                // 避免走道暗灰度污染 patrol 状态（产生陈旧的 EDGE_AVOID/EDGE_TURN）
+                // 或误触发 reentry（批2 评审 finding 1；main.py:136 意图即滤波预热）。
+                _patrol.Preheat(ReadPatrolGray(r));
                 _reentry.Preheat(ReadReentryGray(r));
                 MbriState = "START_REVERSE";
                 MapSnapshot(r, "START_REVERSE");
@@ -587,7 +623,7 @@ public sealed class MbriFsmController
         "WARMUP" or "CRUISE" or "MEDIUM_CRUISE" => FsmState.Search,
         "EDGE_AVOID" or "EDGE_TURN" or "WHITE_ESCAPE" or "RECOVER_FORWARD" or "RECOVER_BACKWARD" => FsmState.Recover,
         "IR_WAIT" or "TURN_180" or "TURN_LEFT_90" or "TURN_RIGHT_90"
-            or "ADC_CORRECT" or "ADC_APPROACH" or "REVERSE" or "REMOUNT" or "SAFE_STOP" => FsmState.Recover,
+            or "ADC_CORRECT" or "ADC_APPROACH" or "REVERSE" or "REMOUNT_TURN_180" or "REMOUNT" or "SAFE_STOP" => FsmState.Recover,
         // P2 hunt/probe（语义近似）：追踪/确认/避让/转向/等待 → Search；推击 → Attack。
         // hunt 的 tracker 联动态（BIG_TURN_*/ARC_*）经 hunt.State 透出（hunt.py:429）。
         "BAD_CONFIRM" or "AVOID_TURN" or "AVOID_RELEASE" or "GOOD_REARM_WAIT"

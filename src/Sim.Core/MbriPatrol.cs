@@ -167,6 +167,13 @@ public sealed class MbriPatrol
     /// <summary>重置滤波窗口（真车进程重启语义；中值滤波窗口清空，design.md 第 4 节）。</summary>
     public void ResetFilter() => _model.Clear();
 
+    /// <summary>
+    /// 仅预热灰度滤波窗口，不推进巡台状态机：供 START_REVERSE 爬台期间使用，
+    /// 避免走道暗灰度在独占窗内污染巡台状态（产生陈旧的 EDGE_AVOID/EDGE_TURN）。
+    /// 滤波热完后首拍若已在台面安全区，Update 会直接进 CRUISE/MEDIUM_CRUISE（不滞留 WARMUP）。
+    /// </summary>
+    public void Preheat(MbriGraySample raw) => _ = _model.Update(raw);
+
     // ---------- ring_patrol.py:40-49 _mix ----------
     private static (int Left, int Right) Mix(int linear, int turn)
     {

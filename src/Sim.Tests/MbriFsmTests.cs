@@ -1,4 +1,5 @@
 using Sim.Core;
+using Sim.Hosting;
 using Sim.Protocol;
 
 namespace Sim.Tests;
@@ -141,6 +142,7 @@ public sealed class MbriFsmTests
         Assert.Equal(FsmState.Recover, MbriFsmController.SnapshotState("RECOVER_FORWARD"));
         Assert.Equal(FsmState.Recover, MbriFsmController.SnapshotState("RECOVER_BACKWARD"));
         Assert.Equal(FsmState.Incapacitated, MbriFsmController.SnapshotState("SENSOR_STOP"));
+        Assert.Equal(FsmState.Recover, MbriFsmController.SnapshotState("REMOUNT_TURN_180")); // 3D 回台先掉头
         Assert.Equal(FsmState.Recover, MbriFsmController.SnapshotState("REMOUNT")); // A2 有界回台
         Assert.Equal(FsmState.WaitStart, MbriFsmController.SnapshotState("IDLE"));
     }
@@ -248,6 +250,94 @@ public sealed class MbriFsmTests
         Assert.Contains("WHITE_ESCAPE", states);
         Assert.Contains("RECOVER_BACKWARD", states);
         Assert.Contains("SENSOR_STOP", states);
+    }
+
+    [Fact]
+    public void ComputeStartReverseSeconds_ScalesOnlyBelowNominalSpeedAndCaps()
+    {
+        Assert.Equal(MbriFsmController.StartReverseSeconds, MbriFsmController.ComputeStartReverseSeconds(null), 12);
+        Assert.Equal(MbriFsmController.StartReverseSeconds, MbriFsmController.ComputeStartReverseSeconds(0.0), 12);
+        Assert.Equal(MbriFsmController.StartReverseSeconds, MbriFsmController.ComputeStartReverseSeconds(1.5), 12);
+        Assert.Equal(MbriFsmController.StartReverseSeconds, MbriFsmController.ComputeStartReverseSeconds(0.896), 12);
+        Assert.Equal(1.8 * (0.896 / 0.408), MbriFsmController.ComputeStartReverseSeconds(0.408), 9);
+        Assert.Equal(MbriFsmController.MaxStartReverseSeconds, MbriFsmController.ComputeStartReverseSeconds(0.1), 12);
+    }
+
+    [Fact]
+    public void StartReverse_PatrolPreheat_DoesNotLeakAisleEdgeAvoidAfterMount()
+    {
+        var events = new EventBus();
+        var fsm = new MbriFsmController(events);
+        var robot = NewRobot();
+        fsm.Arm();
+        // 前 31 tick 在走道（全暗灰度），最后 5 tick 已上台心；
+        // 若爬台期间调用了 _patrol.Update，走道暗灰度会把巡台污染成陈旧 EDGE_AVOID/EDGE_TURN。
+        for (long t = 0; t <= 35; t++)
+        {
+            var g = t <= 30 ? 0.0 : 650.0;
+            SetGray(robot, g, g, g, g);
+            fsm.TickFor(robot, t);
+            Assert.Equal("START_REVERSE", fsm.MbriState);
+        }
+        SetGray(robot, 650, 650, 650, 650);
+        fsm.TickFor(robot, 36);
+        Assert.Equal("MEDIUM_CRUISE", fsm.MbriState);
+        Assert.Equal(FsmState.Search, robot.Fsm.State);
+    }
+
+    [Fact]
+    public void MujocoV2_MbriStartReverse_MountsDeepOntoPlatformWithoutImmediateReentry()
+    {
+        var scenario = LoadScenario("wushu-ring-2026-mujoco-v2.json");
+        var vehicles = new Dictionary<string, VehicleProfile>(scenario.Vehicles, StringComparer.Ordinal)
+        {
+            [RoleNames.Them] = scenario.Vehicles[RoleNames.Them] with { Controller = VehicleControllers.Mbri },
+        };
+        scenario = scenario with { Seed = 11, Vehicles = vehicles };
+
+        using var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        var sawStartReverseDone = false;
+        double inYAtFinish = double.NaN;
+        var allEvents = new List<string>();
+        for (var i = 0; i < 100 && !engine.Done; i++)
+        {
+            var snap = engine.Tick();
+            if (snap.Events is null)
+            {
+                continue;
+            }
+            foreach (var evt in snap.Events)
+            {
+                if (evt.Role != RoleNames.Them || evt.Msg is null)
+                {
+                    continue;
+                }
+                allEvents.Add(evt.Msg);
+                if (!sawStartReverseDone && evt.Msg.Contains("START_REVERSE 完成", StringComparison.Ordinal))
+                {
+                    sawStartReverseDone = true;
+                    inYAtFinish = 3.1 - engine.Them.Y;
+                }
+            }
+        }
+
+        Assert.True(sawStartReverseDone, "5s 内应完成开局倒车上台");
+        Assert.True(inYAtFinish >= 0.65, $"开局倒车结束应深入台面，实测 inY={inYAtFinish:F3}");
+        Assert.DoesNotContain(allEvents, m => m.Contains("[mbri-reentry]", StringComparison.Ordinal));
+        Assert.DoesNotContain(allEvents, m => m.Contains("转中单路深暗", StringComparison.Ordinal));
+    }
+
+    private static Scenario LoadScenario(string fileName)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "scenarios", fileName)))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+        return ProtocolJson.Deserialize<Scenario>(File.ReadAllText(Path.Combine(dir!.FullName, "scenarios", fileName)))
+               ?? throw new InvalidOperationException($"{fileName} deserialized to null");
     }
 
     private static double TickSeconds() => 0.05;

@@ -223,16 +223,20 @@ public sealed class MatchEngine : IDisposable
     /// </summary>
     private MbriFsmController CreateMbriController(bool isUs)
     {
+        var robot = isUs ? _us : _them;
+        var maxSpeed = robot.Vehicle.MaxSpeed;
+        var startReverseSeconds = MbriFsmController.ComputeStartReverseSeconds(maxSpeed);
+        var tailFirstRemount = string.Equals(_scenario.Physics?.Backend, PhysicsSpec.Mujoco, StringComparison.Ordinal);
         var camera = isUs ? _cameraUs : _cameraThem;
         if (camera is not null)
         {
-            return new(_events, _scenario.Field.TickSeconds)
+            return new(_events, _scenario.Field.TickSeconds, startReverseSeconds, tailFirstRemount, maxSpeed)
             {
                 VisionDisclosureTag = "simulated-camera",
                 VisionSource = (observer, _) => camera.ToMbriVisionFrame(observer.Fsm.SimT),
             };
         }
-        return new(_events, _scenario.Field.TickSeconds)
+        return new(_events, _scenario.Field.TickSeconds, startReverseSeconds, tailFirstRemount, maxSpeed)
         {
             VisionDisclosureTag = "privileged-truth",
             VisionSource = (observer, tick) =>
@@ -825,12 +829,16 @@ public sealed class MatchEngine : IDisposable
             }
             if (r.Fsm.Armed && r.Fsm.State != FsmState.Finished)
             {
-                if (MbriFor(r) is { } mbri)
+                if (MbriFor(r) is not null)
                 {
-                    // 批3 接线: 场景选中 mbri 的角色由移植控制器逐 tick 决策
-                    // (tick = SimStepIndex, 与 START_REVERSE 时长换算同源);
-                    // 外部动作 (acts[r] != null) 优先级更高, 上面已 continue。
-                    mbri.TickFor(r, SimStepIndex);
+                    // 批3 接线 + 倾覆门控对齐: 持续翻覆 0.5s 停轮进 INCAPACITATED，
+                    // 5.5s 触发自动重启（替换新 MBri 实例并重放 START_REVERSE）；
+                    // 未翻覆时直接放行 mbri.TickFor（FlipLatched 隔离 SENSOR_STOP）。
+                    if (!_fsm.FlippedGateFor(r, d, mbriManaged: true))
+                    {
+                        // 自动重启会替换 _mbriUs/_mbriThem，必须重新读取 MbriFor(r)。
+                        MbriFor(r)!.TickFor(r, SimStepIndex);
+                    }
                 }
                 else
                 {

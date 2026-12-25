@@ -224,6 +224,12 @@ public sealed class MbriReentry
     /// <summary>回台冲台单次时长（A2，=START_REVERSE 同款 1.8s；单测钉住同款关系）。</summary>
     public const double RemountSeconds = 1.8;
 
+    /// <summary>3D 掉头倒车回台模式下，仍掉台时 REVERSE 至少退离的最小安全时长（s），为原地掉头留出离墙空间。</summary>
+    public const double TailFirstReverseMinSeconds = 0.6;
+
+    /// <summary>3D 掉头倒车回台模式下，灰度恢复台面值后再继续倒车的裕度帧数（12 tick = 0.60s）。</summary>
+    public const int TailFirstRemountHoldTicks = 12;
+
     /// <summary>
     /// 回台冲台重试上限（A2）：首次冲台 + 最多 2 次重试 = 3 次尝试，全部耗尽仍
     /// 未检测到灰度恢复 → SAFE_STOP 如实停车（真实失败如实呈现，不无限冲撞）。
@@ -260,16 +266,32 @@ public sealed class MbriReentry
     private double _turnDuration;
     private int _correctCount;
     private int _remountAttempt;
+    private int _remountOnStageTicks;
     private bool _reverseAlignedToFront;
     private readonly double _tickSeconds;
+    private readonly double _remountSeconds;
+    private readonly bool _tailFirstRemount;
+    private readonly double? _vehicleMaxSpeed;
 
-    public MbriReentry(double tickSeconds = MbriUnits.DefaultTickSeconds, MbriRiskModel? model = null)
+    public MbriReentry(
+        double tickSeconds = MbriUnits.DefaultTickSeconds,
+        MbriRiskModel? model = null,
+        double? remountSeconds = null,
+        bool tailFirstRemount = false,
+        double? vehicleMaxSpeed = null)
     {
         if (!(tickSeconds > 0) || !double.IsFinite(tickSeconds))
         {
             throw new ArgumentOutOfRangeException(nameof(tickSeconds), "tickSeconds must be a positive finite number.");
         }
+        if (remountSeconds is { } rs && (!(rs > 0) || !double.IsFinite(rs)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(remountSeconds), "remountSeconds must be a positive finite number.");
+        }
         _tickSeconds = tickSeconds;
+        _remountSeconds = remountSeconds ?? RemountSeconds;
+        _tailFirstRemount = tailFirstRemount;
+        _vehicleMaxSpeed = vehicleMaxSpeed;
         _model = model ?? new MbriRiskModel(
             MbriRiskModel.FilterWindow,
             nearEdgeEnter: MbriRiskModel.NearEdgeEnter,
@@ -298,6 +320,7 @@ public sealed class MbriReentry
     private void StartFromTrigger(MbriDigiIr ir, MbriGraySample raw, long tick)
     {
         _remountAttempt = 0;   // A2：新的掉台回归流程重置回台冲台预算
+        _remountOnStageTicks = 0;
         _reverseAlignedToFront = false; // A4'：新流程重对齐后再置位
         if (ir.Front)
         {
@@ -390,6 +413,27 @@ public sealed class MbriReentry
     {
         if (Fall)
         {
+            _remountOnStageTicks = 0;
+            if (_tailFirstRemount)
+            {
+                var brightest = Math.Max(Math.Max(raw.Front, raw.Rear), Math.Max(raw.Left, raw.Right));
+                var platformInFront = _reverseAlignedToFront || ir.Front
+                    || (brightest > 0.0 && raw.Front >= brightest);
+                if (platformInFront)
+                {
+                    var (speed, duration) = MbriPatrol.MotorTurnCalibration["right"][180.0];
+                    _turnAngle = 180.0;
+                    _turnDuration = ComputeTurnDuration(speed, duration);
+                    _reverseAlignedToFront = false;
+                    Enter("REMOUNT_TURN_180", tick, Mix(0, speed),
+                        $"{reverseEndReason}，仍掉台，先原地掉头 180 度再倒车冲台");
+                    return;
+                }
+                _remountAttempt = 1;
+                Enter("REMOUNT", tick, (-RemountSpeed, -RemountSpeed),
+                    $"{reverseEndReason}，仍掉台，倒车回台冲台 1/{RemountMaxRetries + 1}");
+                return;
+            }
             _remountAttempt = 1;
             Enter("REMOUNT", tick, RemountCommand(ir, raw),
                 $"{reverseEndReason}，仍掉台，回台冲台 1/{RemountMaxRetries + 1}");
@@ -459,6 +503,20 @@ public sealed class MbriReentry
     private long ElapsedTicks(long tick) => tick - _stateStartedTick;
 
     private long DurationTicks(double seconds) => MbriUnits.SecondsToTicks(seconds, _tickSeconds);
+
+    private double ComputeTurnDuration(int speed, double baseDuration)
+    {
+        if (_vehicleMaxSpeed is not { } maxSpeed || !double.IsFinite(maxSpeed) || maxSpeed <= 0.0)
+        {
+            return baseDuration;
+        }
+        var nominal = Math.Abs(speed) * MbriUnits.WheelSpeedK;
+        if (maxSpeed >= nominal)
+        {
+            return baseDuration;
+        }
+        return Math.Min(baseDuration * 2.5, baseDuration * (nominal / maxSpeed));
+    }
 
     /// <summary>
     /// 仅预热灰度滤波窗口，不推进状态机/不计数（批2 评审 finding 1 修复）：
@@ -619,11 +677,30 @@ public sealed class MbriReentry
         {
             if (!ir.Front)
             {
-                StartRemountOrSafeStop(tick, "倒车完成（前头红外无值）", ir, raw);
+                if (!_tailFirstRemount || !Fall || elapsedTicks >= DurationTicks(TailFirstReverseMinSeconds))
+                {
+                    StartRemountOrSafeStop(tick, "倒车完成（前头红外无值）", ir, raw);
+                }
             }
             else if (elapsedTicks >= DurationTicks(ReverseTimeout))
             {
                 StartRemountOrSafeStop(tick, "倒车超时", ir, raw);
+            }
+            return Result(obs);
+        }
+
+        if (State == "REMOUNT_TURN_180")
+        {
+            if (!Fall)
+            {
+                Enter("WAIT", tick, (0, 0), "回台成功（灰度恢复台面值）");
+            }
+            else if (elapsedTicks >= DurationTicks(_turnDuration))
+            {
+                _remountAttempt = 1;
+                _remountOnStageTicks = 0;
+                Enter("REMOUNT", tick, (-RemountSpeed, -RemountSpeed),
+                    $"掉头完成，倒车回台冲台 1/{RemountMaxRetries + 1}");
             }
             return Result(obs);
         }
@@ -633,24 +710,44 @@ public sealed class MbriReentry
         {
             if (!Fall)
             {
-                // 回台成功判定 = fall-domain 灰度恢复台面值（四路 zone 不再全<0）：
-                // 回 WAIT，仲裁层（MbriFsm.TickFor）据此重置巡台并交还控制权。
-                Enter("WAIT", tick, (0, 0), "回台成功（灰度恢复台面值）");
-            }
-            else if (elapsedTicks >= DurationTicks(RemountSeconds))
-            {
-                if (_remountAttempt < RemountMaxRetries + 1)
+                if (!_tailFirstRemount)
                 {
-                    _remountAttempt++;
-                    Enter("REMOUNT", tick, RemountCommand(ir, raw),
-                        $"回台冲台未检测到上台，重试 {_remountAttempt}/{RemountMaxRetries + 1}");
+                    // 回台成功判定 = fall-domain 灰度恢复台面值（四路 zone 不再全<0）：
+                    // 回 WAIT，仲裁层（MbriFsm.TickFor）据此重置巡台并交还控制权。
+                    Enter("WAIT", tick, (0, 0), "回台成功（灰度恢复台面值）");
                 }
                 else
                 {
-                    Enter("SAFE_STOP", tick, (0, 0), "回台冲台重试耗尽，如实停车");
+                    _remountOnStageTicks++;
+                    if (_remountOnStageTicks >= TailFirstRemountHoldTicks
+                        || elapsedTicks >= DurationTicks(_remountSeconds))
+                    {
+                        _remountOnStageTicks = 0;
+                        Enter("WAIT", tick, (0, 0), "回台成功（灰度恢复台面值）");
+                    }
                 }
             }
-            // 冲台时长内仍掉台：保持倒车冲台命令（不重复进入/计数）。
+            else
+            {
+                _remountOnStageTicks = 0;
+                if (elapsedTicks >= DurationTicks(_remountSeconds))
+                {
+                    if (_remountAttempt < RemountMaxRetries + 1)
+                    {
+                        _remountAttempt++;
+                        var cmd = _tailFirstRemount
+                            ? (-RemountSpeed, -RemountSpeed)
+                            : RemountCommand(ir, raw);
+                        Enter("REMOUNT", tick, cmd,
+                            $"回台冲台未检测到上台，重试 {_remountAttempt}/{RemountMaxRetries + 1}");
+                    }
+                    else
+                    {
+                        Enter("SAFE_STOP", tick, (0, 0), "回台冲台重试耗尽，如实停车");
+                    }
+                }
+            }
+            // 冲台时长内仍掉台或上台裕度未满：保持当前冲台命令（不重复进入/计数）。
             return Result(obs);
         }
 

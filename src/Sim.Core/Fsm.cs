@@ -382,16 +382,20 @@ public sealed class FsmController
     /// <summary>
     /// 车体倾覆(失去行动能力)门控: MuJoCo 下车会底朝天/侧躺, 此时轮子朝天无法驱动,
     /// 而 2D 语义的 FSM/RECOVER 都不知道这件事。持续倾覆 → INCAPACITATED 停车等待
-    /// 裁判重启(按 R/T, 对方 +3); 被撞回直立 → 回 SEARCH。legacy 的 IsFlipped 恒 false,
-    /// 该门控永不触发, 行为逐位不变。返回 true 表示本 tick 由该门控接管。
+    /// 裁判重启(按 R/T, 对方 +3); 被撞回直立 → 回 SEARCH(MBri 下交还控制器)。
+    /// legacy 的 IsFlipped 恒 false, 该门控永不触发, 行为逐位不变。
+    /// 使用独立 FlipLatched 隔离 MBri SENSOR_STOP，避免误劫持传感器失能态。
+    /// 返回 true 表示本 tick 由该门控接管。
     /// </summary>
-    private bool FlippedGateFor(RobotRuntime r, double dt)
+    internal bool FlippedGateFor(RobotRuntime r, double dt, bool mbriManaged = false)
     {
         var st = r.Fsm;
+        var prefix = mbriManaged ? "[mbri]" : "[fsm]";
         if (st.State is FsmState.Finished or FsmState.WaitStart || !st.Armed)
         {
             st.FlipT = 0;
             st.UprightT = 0;
+            st.FlipLatched = false;
             return false;
         }
         if (_physics.IsFlipped(r))
@@ -404,34 +408,44 @@ public sealed class FsmController
             st.UprightT += dt;
             st.FlipT = 0;
         }
-        if (st.State != FsmState.Incapacitated && st.FlipT >= FlipEnterSeconds)
+        if (!st.FlipLatched && st.FlipT >= FlipEnterSeconds)
         {
+            st.FlipLatched = true;
             st.State = FsmState.Incapacitated;
             st.Scan.Target = null;
             SetAct(r, "翻覆停车: 等待裁判重启");
             r.V = 0;
             r.W = 0;
-            Log(r, "[fsm] 车体翻覆, 失去行动能力 → 停车等待裁判重启 (R/T 重启)", "warn", EventKind.Incapacitated);
+            Log(r, $"{prefix} 车体翻覆, 失去行动能力 → 停车等待裁判重启 (R/T 重启)", "warn", EventKind.Incapacitated);
             return true;
         }
-        if (st.State == FsmState.Incapacitated)
+        if (st.FlipLatched)
         {
             if (st.UprightT >= FlipExitSeconds)
             {
+                st.FlipLatched = false;
                 st.State = FsmState.Search;
-                st.Scan.Phase = "scan";
-                st.Scan.T = 0;
-                st.Scan.Target = null;
-                Log(r, "[fsm] 车体恢复直立 → 重新搜索", kind: EventKind.Recover);
+                if (!mbriManaged)
+                {
+                    st.Scan.Phase = "scan";
+                    st.Scan.T = 0;
+                    st.Scan.Target = null;
+                    Log(r, "[fsm] 车体恢复直立 → 重新搜索", kind: EventKind.Recover);
+                }
+                else
+                {
+                    Log(r, "[mbri] 车体恢复直立 → 恢复控制", kind: EventKind.Recover);
+                }
                 return false;
             }
             // 裁判不在场(无头/RL/自动对局): 连续翻覆超时 → 自动重启(等同 R/T,
             // 对方 +3 由 RestartRobot 记账)。回调会重置 r.Fsm, 之后不得再摸 st。
             if (st.FlipT >= FlipEnterSeconds + AutoRestartSeconds && _onAutoRestart?.Invoke(r) == true)
             {
-                Log(r, "[fsm] 翻覆超时 → 自动重启 (等同裁判 R/T)", kind: EventKind.Restart);
+                Log(r, $"{prefix} 翻覆超时 → 自动重启 (等同裁判 R/T)", kind: EventKind.Restart);
                 return false;
             }
+            st.State = FsmState.Incapacitated;
             SetAct(r, "翻覆停车: 等待裁判重启");
             r.V = 0;
             r.W = 0;
@@ -1457,6 +1471,7 @@ public sealed class FsmController
                 break;
             }
             case ManualReleaseMode.IncapacitatedFlip:
+                st.FlipLatched = true;
                 st.State = FsmState.Incapacitated;
                 st.Scan.Target = null;
                 st.FlipT = FlipEnterSeconds;
