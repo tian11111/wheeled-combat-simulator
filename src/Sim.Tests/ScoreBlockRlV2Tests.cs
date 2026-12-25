@@ -904,6 +904,81 @@ for line in sys.stdin:
     }
 
     [Fact]
+    public void RlEnv_E2EV3Events_MatchesFullMatchPayoffs()
+    {
+        var us = new RobotRuntime { Role = RoleNames.Us, Name = "我方" };
+        var them = new RobotRuntime { Role = RoleNames.Them, Name = "对手" };
+        var events = new[]
+        {
+            new CoreEvent
+            {
+                Seq = 1, Kind = EventKind.BlockScore, T = 1.0, Robot = us, Neutral = false, Cls = "score", Msg = "debuff",
+                Data = new { block = "减益块", points = 6, scorer = RoleNames.Them, kind = "debuff" },
+            },
+            new CoreEvent
+            {
+                Seq = 2, Kind = EventKind.Drop, T = 2.0, Robot = them, Neutral = false, Cls = "score", Msg = "them drop",
+                Data = new { role = RoleNames.Them, points = 1, scorer = RoleNames.Us },
+            },
+            new CoreEvent
+            {
+                Seq = 3, Kind = EventKind.ScoreClock, T = 12.0, Robot = us, Neutral = false, Cls = "score", Msg = "clock us",
+            },
+            new CoreEvent
+            {
+                Seq = 4, Kind = EventKind.ScoreClock, T = 22.0, Robot = them, Neutral = false, Cls = "score", Msg = "clock them",
+            },
+            new CoreEvent
+            {
+                Seq = 5, Kind = EventKind.Inactivity, T = 32.0, Robot = us, Neutral = false, Cls = "warn", Msg = "inactive",
+            },
+        };
+        var (delta, debuffPushes, themDrops, scUs, scThem, inactUs) = RlEnvCommand.EvaluateE2EV3Events(events);
+        Assert.Equal(1, debuffPushes);
+        Assert.Equal(1, themDrops);
+        Assert.Equal(1, scUs);
+        Assert.Equal(1, scThem);
+        Assert.Equal(1, inactUs);
+        // -12.0 + 4.5 + 1.2 - 1.2 - 1.5 = -9.0
+        Assert.Equal(-9.0, delta, 9);
+    }
+
+    [Fact]
+    public void RlEnv_E2EV3_DoesNotTerminateEarlyOnAllBuffsOutOrTwoDrops()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var scenarioPath = ScenarioPath("wushu-ring-2026-mujoco-v2.json");
+        var req = new System.Text.StringBuilder();
+        req.Append("{\"op\":\"reset\",\"seed\":11}\n");
+        for (var i = 0; i < 60; i++)
+        {
+            req.Append("{\"op\":\"step\",\"v\":0.0,\"w\":0.0}\n");
+        }
+        req.Append("{\"op\":\"close\"}\n");
+
+        var lines = RunRlEnv(
+            [
+                "--scenario", scenarioPath,
+                "--obs-profile", "v4_e2e",
+                "--start-phase", "t0",
+                "--reward", "e2e-v3",
+                "--edge-shield",
+                "--us-pack", "2027-v3",
+                "--opponent-pool", "mbri",
+                "--max-policy-ticks", "2400",
+            ],
+            req.ToString());
+
+        using var last = JsonDocument.Parse(lines[60]);
+        var obs = last.RootElement.GetProperty("obs");
+        Assert.Equal(42, obs.GetArrayLength());
+        Assert.All(obs.EnumerateArray(),
+            e => Assert.True(double.IsFinite(e.GetDouble()) && e.GetDouble() is >= -1.0 and <= 1.0));
+        Assert.False(last.RootElement.GetProperty("terminated").GetBoolean());
+        Assert.False(last.RootElement.GetProperty("truncated").GetBoolean());
+    }
+
+    [Fact]
     public void RlEnv_E2EV2Remount_TriggersOnMultiTickCrossing()
     {
         var awaiting = true;

@@ -34,6 +34,9 @@ public static class ControllerModes
     /// <summary>我方专属 MuJoCo t=0 端到端 RL 模式 (跳过预推进，发令即接管登台/回中/推块/重登台)。</summary>
     public const string ExternalE2E = "external_e2e";
 
+    /// <summary>e2e 清块后保持 RL 全程接管的 fallbackController 取值。</summary>
+    public const string StayRl = Sim.Hosting.ScoreBlockExhibition.StayRlFallback;
+
     /// <summary>属于场景内置非默认控制器档位（写入 vehicles[].controller，不启动子进程）。</summary>
     public static bool IsScenarioBuiltIn(string? mode)
         => mode is Mbri or Aggressor or Rusher or Guardian;
@@ -504,9 +507,9 @@ public sealed record DesktopSettings
                     yield return "settings: themController.fallbackController is only supported for usController.";
                 }
                 else if (profile.FallbackController is not (ControllerModes.BuiltIn or ControllerModes.Guardian
-                    or ControllerModes.Aggressor or ControllerModes.Rusher))
+                    or ControllerModes.Aggressor or ControllerModes.Rusher or ControllerModes.StayRl))
                 {
-                    yield return $"settings: {name}.fallbackController must be 'builtin', 'guardian', 'aggressor' or 'rusher'.";
+                    yield return $"settings: {name}.fallbackController must be 'builtin', 'guardian', 'aggressor', 'rusher' or 'rl'.";
                 }
             }
         }

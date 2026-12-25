@@ -70,6 +70,9 @@ public static class ScoreBlockExhibition
     /// <summary>掉台/翻覆/重启后二次交接回 RL 前，需在台上非翻覆连续稳定的 tick 数（0.15s）。</summary>
     public const int RehandoffStableTicks = 3;
 
+    /// <summary>e2e 全赛程模式：增益块清完后保持 RL 接管，不交回内置 FSM。</summary>
+    public const string StayRlFallback = "rl";
+
     /// <summary>展演清块后允许的我方内置接管风格白名单。</summary>
     public static readonly string[] ExhibitionFallbackControllers =
     [
@@ -77,6 +80,7 @@ public static class ScoreBlockExhibition
         VehicleControllers.Guardian,
         VehicleControllers.Aggressor,
         VehicleControllers.Rusher,
+        StayRlFallback,
     ];
 
     public static bool IsValidExhibitionFallback(string? value)
@@ -878,6 +882,11 @@ public static class ScoreBlockExhibition
         /// <summary>True 表示当前由 RL 策略接管；false 表示当前交由内置 FSM 接管。</summary>
         public bool Active { get; private set; }
 
+        private bool _allBuffsClearedNoted;
+
+        public bool StayActiveAfterBlocks =>
+            IsE2E && string.Equals(FallbackController, StayRlFallback, StringComparison.Ordinal);
+
         public int RetargetCount { get; private set; }
 
         public int HandbackCount { get; private set; }
@@ -959,6 +968,19 @@ public static class ScoreBlockExhibition
                             $"[exhibition] 目标增益块已出界 → 就地切换最近增益块 #{next + 1}",
                             data: new { targetIndex = next, retargets = RetargetCount });
                     }
+                    else if (StayActiveAfterBlocks)
+                    {
+                        CurrentTargetIndex = -1;
+                        if (!_allBuffsClearedNoted)
+                        {
+                            _allBuffsClearedNoted = true;
+                            engine.EmitExhibitionEvent(RoleNames.Us,
+                                "[exhibition] 台上增益块已清完 → 端到端 RL 继续全赛程对抗",
+                                data: new { targetIndex = -1, stayRl = true });
+                        }
+                        _everSentRlAction = true;
+                        return true;
+                    }
                     else
                     {
                         CurrentTargetIndex = -1;
@@ -972,7 +994,7 @@ public static class ScoreBlockExhibition
             }
 
             var availableBuff = FindNearestOnStageBuffIndex(engine);
-            if (availableBuff < 0)
+            if (availableBuff < 0 && !StayActiveAfterBlocks)
             {
                 _stableOnStageTicks = 0;
                 return false;
@@ -995,7 +1017,9 @@ public static class ScoreBlockExhibition
                 _everSentRlAction = true;
                 engine.EmitExhibitionEvent(RoleNames.Us,
                     IsE2E
-                        ? $"[exhibition] 状态恢复 → 交回端到端 RL 锁定增益块 #{availableBuff + 1}"
+                        ? (availableBuff >= 0
+                            ? $"[exhibition] 状态恢复 → 交回端到端 RL 锁定增益块 #{availableBuff + 1}"
+                            : "[exhibition] 状态恢复 → 交回端到端 RL 继续全赛程对抗")
                         : $"[exhibition] 重登台稳定 → 二次交接 RL 锁定增益块 #{availableBuff + 1}",
                     data: new { targetIndex = availableBuff, rehands = RehandoffCount });
                 return true;
@@ -1094,7 +1118,12 @@ public static class ScoreBlockExhibition
                     {
                         return $"端到端RL(t=0) 登台中 (切目标×{RetargetCount} 回切×{HandbackCount} 重交×{RehandoffCount})";
                     }
-                    var e2eTarget = CurrentTargetIndex >= 0 && CurrentTargetIndex < engine.Blocks.Count
+                    if (CurrentTargetIndex < 0)
+                    {
+                        return $"端到端RL(t=0) 全赛程对抗中·增益块已清完"
+                            + $" (切目标×{RetargetCount} 回切×{HandbackCount} 重交×{RehandoffCount})";
+                    }
+                    var e2eTarget = CurrentTargetIndex < engine.Blocks.Count
                         ? engine.Blocks[CurrentTargetIndex].Name
                         : "增益块";
                     return $"端到端RL(t=0) 推块中 目标={e2eTarget}"

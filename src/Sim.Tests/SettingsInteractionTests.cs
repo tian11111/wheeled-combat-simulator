@@ -546,6 +546,17 @@ public sealed class SettingsInteractionTests
         Assert.True(DesktopSettingsDiff.MatchRelevantEqual(left, sameBuiltin));
         Assert.False(DesktopSettingsDiff.MatchRelevantEqual(left, guardian));
 
+        var stayRl = left with
+        {
+            UsController = left.UsController with
+            {
+                Mode = ControllerModes.ExternalE2E,
+                FallbackController = ControllerModes.StayRl,
+            },
+        };
+        Assert.True(stayRl.IsValid);
+        Assert.Empty(stayRl.Validate());
+
         var badUs = left with
         {
             UsController = left.UsController with { FallbackController = "invalid" },

@@ -637,6 +637,39 @@ public class ScoreBlockExhibitionTests
         Assert.True(leftSpin, "expected robot to exit Recover.spin within 120 ticks (6.0s)");
     }
 
+    [Fact]
+    public void ExhibitionSession_E2E_StayRlFallback_KeepsControlAfterAllBuffsCleared()
+    {
+        var baseScenario = MujocoScenario();
+        var scenario = baseScenario with
+        {
+            Field = baseScenario.Field with
+            {
+                Starts = new Dictionary<string, Pose2>
+                {
+                    [RoleNames.Us] = new() { X = 1.90, Y = 1.90, Th = 0.0 },
+                    [RoleNames.Them] = new() { X = 2.60, Y = 2.60, Th = Math.PI },
+                },
+            },
+        };
+        using var engine = MatchEngineHost.Create(scenario);
+        engine.Arm();
+        var session = ScoreBlockExhibition.ExhibitionSession.CreateFromT0(engine, ScoreBlockExhibition.StayRlFallback);
+        Assert.True(session.StayActiveAfterBlocks);
+        Assert.True(session.PrepareTick(engine));
+        engine.Tick(RobotAction.Zero, null);
+
+        foreach (var b in engine.Blocks.Where(b => b.Kind == BlockKind.Buff))
+        {
+            b.Out = true;
+        }
+        Assert.True(session.PrepareTick(engine));
+        Assert.True(session.Active);
+        Assert.Equal(0, session.HandbackCount);
+        Assert.Equal(-1, session.CurrentTargetIndex);
+        Assert.Contains("全赛程对抗中·增益块已清完", session.FormatStatus(engine));
+    }
+
     /// <summary>跑一次 rl-env reset, 返回其 obs/entry_tick/target_name（Console 重定向口径同 RlEnvCommandTests）。</summary>
     private static (double[] Obs, int EntryTick, string TargetName) RunRlEnvReset(int seed)
     {

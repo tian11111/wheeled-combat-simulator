@@ -40,6 +40,7 @@ public static class RlEnvCommand
     internal const string RewardCombatV1 = "combat-v1";
     internal const string RewardE2EV1 = "e2e-v1";
     internal const string RewardE2EV2 = "e2e-v2";
+    internal const string RewardE2EV3 = "e2e-v3";
     private const double CombatStepCost = -0.0005;
     private const double CombatTargetReward = 8.0;
     private const double CombatTargetLostPenalty = -1.5;
@@ -86,6 +87,19 @@ public static class RlEnvCommand
     private const double E2EV2SmoothnessScale = 0.015;
     private const long E2EV2CampingIdleWindowTicks = 220;
     private const double E2EV2CampingPenaltyPerTick = -0.004;
+    // e2e-v3 全赛程奖励常数（Phase C: 去掉 allBuffsOut / 2 掉台提前终止，打满 120s；e2e-v2 保持逐位不变）
+    private const double E2EV3ThemDropReward = 4.5;
+    private const double E2EV3ScoreClockDelta = 1.2;
+    private const double E2EV3PostBuffOppEdgeScale = 0.6;
+    private const double E2EV3PostBuffApproachScale = 0.15;
+    private const double E2EV3PostBuffApproachClamp = 0.28;
+    private const double E2EV3PostBuffCenterHoldScale = 0.20;
+    private const double E2EV3PostBuffCenterHoldClamp = 0.30;
+    private const long E2EV3PostBuffCombatIdleTicks = 240;
+    private const double E2EV3PostBuffCombatIdlePenalty = -0.003;
+    private const double E2EV3PostBuffContactDist = 0.45;
+    private const double E2EV3TerminalScoreDiffScale = 0.5;
+    private const double E2EV3TerminalScoreDiffMax = 20.0;
     // aggression-v2(2026-10-02 同日第二轮): v1 实测"动了但仍不推块"(BlockScore 0-2 次/20 场)——
     // 成功支付 +1 对掉台 -1 的 1:1 风险收益比不足, 且过程支付(边沿整形 0.1×Δ)太弱, 策略
     // 靠近块后贴着苟。抬杠杆: 推块成功 +5(风险收益 5:1) + 块进沿整形 0.5×Δ(0.3m 推进≈+0.15)。
@@ -268,9 +282,9 @@ public static class RlEnvCommand
             EmitError($"unknown --start-phase '{startPhase}' (expected '{StartPhaseScoreBlock}'/'{StartPhaseT0}')");
             return 2;
         }
-        if (rewardVariant is not (RewardV4 or RewardAggressionV1 or RewardAggressionV2 or RewardAggressionV3 or RewardCombatV1 or RewardE2EV1 or RewardE2EV2))
+        if (rewardVariant is not (RewardV4 or RewardAggressionV1 or RewardAggressionV2 or RewardAggressionV3 or RewardCombatV1 or RewardE2EV1 or RewardE2EV2 or RewardE2EV3))
         {
-            EmitError($"unknown --reward '{rewardVariant}' (expected '{RewardV4}'/'{RewardAggressionV1}'/'{RewardAggressionV2}'/'{RewardAggressionV3}'/'{RewardCombatV1}'/'{RewardE2EV1}'/'{RewardE2EV2}')");
+            EmitError($"unknown --reward '{rewardVariant}' (expected '{RewardV4}'/'{RewardAggressionV1}'/'{RewardAggressionV2}'/'{RewardAggressionV3}'/'{RewardCombatV1}'/'{RewardE2EV1}'/'{RewardE2EV2}'/'{RewardE2EV3}')");
             return 2;
         }
         if (drMode is not (DrModeOff or DrModeMild or DrModeHeavy or DrModeMixed))
@@ -493,6 +507,8 @@ public static class RlEnvCommand
         public int InactivityPenalties;
         public int ScoreClockUs;
         public int ScoreClockThem;
+        public long PostBuffCombatIdleTicks;
+        public double PostBuffThemMinEdge = double.NaN;
 
         /// <summary>aggression-v3 / combat-v1 / e2e-v1 怠工惩罚状态: 目标块台沿距离已达新低 / 连续无进展 tick 数。</summary>
         public double CampingBaselineEdge = double.NaN;
@@ -780,6 +796,8 @@ public static class RlEnvCommand
         state.InactivityPenalties = 0;
         state.ScoreClockUs = 0;
         state.ScoreClockThem = 0;
+        state.PostBuffCombatIdleTicks = 0;
+        state.PostBuffThemMinEdge = double.NaN;
         state.HasMountedEver = false;
         state.MountTick = -1;
         state.HasClearedEdge = false;
@@ -887,15 +905,21 @@ public static class RlEnvCommand
         var edgeBefore = EdgeDistance(engine, state.TargetIndex);
         var isE2EPhase = state.StartPhase == StartPhaseT0;
         var isE2EV2 = state.RewardVariant == RewardE2EV2;
-        var isE2EReward = state.RewardVariant is RewardE2EV1 or RewardE2EV2;
+        var isE2EV3 = state.RewardVariant == RewardE2EV3;
+        var isE2EV2Like = isE2EV2 || isE2EV3;
+        var isE2EReward = state.RewardVariant == RewardE2EV1 || isE2EV2Like;
         var isCombat = state.RewardVariant == RewardCombatV1;
         var aggression = state.RewardVariant is RewardAggressionV1 or RewardAggressionV2 or RewardAggressionV3;
         var aggressionV2 = state.RewardVariant is RewardAggressionV2 or RewardAggressionV3;
         var blockDistBefore = (aggression || isCombat || isE2EReward) ? TargetBlockDistance(engine, state.TargetIndex) : double.NaN;
         var fullOnBefore = (isE2EPhase || isE2EReward) && engine.PhysicsBackend.FullOn(engine.Us);
-        var centerOnBefore = (isE2EV2 || state.ObsProfile == ObsProfileV4E2E) && engine.Field.OnPlatform(engine.Us.X, engine.Us.Y);
-        var stageDistBefore = isE2EV2 ? StagingPointDistance(engine, state.TargetIndex) : double.NaN;
-        var headingAlignBefore = isE2EV2 ? HeadingPushAlignment(engine, state.TargetIndex) : double.NaN;
+        var centerOnBefore = (isE2EV2Like || state.ObsProfile == ObsProfileV4E2E) && engine.Field.OnPlatform(engine.Us.X, engine.Us.Y);
+        var stageDistBefore = isE2EV2Like ? StagingPointDistance(engine, state.TargetIndex) : double.NaN;
+        var headingAlignBefore = isE2EV2Like ? HeadingPushAlignment(engine, state.TargetIndex) : double.NaN;
+        var themOnBefore = isE2EV3 && engine.Field.OnPlatform(engine.Them.X, engine.Them.Y);
+        var themEdgeBefore = (isE2EV3 && themOnBefore) ? engine.Field.DistToNearestEdge(engine.Them.X, engine.Them.Y) : double.NaN;
+        var oppDistBefore = isE2EV3 ? Js.Hypot(engine.Them.X - engine.Us.X, engine.Them.Y - engine.Us.Y) : double.NaN;
+        var selfCenterDistBefore = isE2EV3 ? Js.Hypot(engine.Us.X - engine.Field.CenterWorld.X, engine.Us.Y - engine.Field.CenterWorld.Y) : double.NaN;
         var hasClearedEdgeBefore = state.HasClearedEdge;
         var mountWpDistBefore = (isE2EPhase || isE2EReward) ? InteriorMountWaypointDistance(engine) : double.NaN;
         var wasOut = engine.Blocks.Select(b => b.Out).ToArray();
@@ -949,11 +973,13 @@ public static class RlEnvCommand
         var targetScored = false;
         var targetLost = false;
         var attributionAmbiguous = false;
-        var simDropped = isE2EV2 && events.Any(e => e.Kind == EventKind.SimultaneousDrop);
+        var simDropped = isE2EV2Like && events.Any(e => e.Kind == EventKind.SimultaneousDrop);
         var usDropped = events.Any(e => e.Kind == EventKind.Drop && !e.Neutral && e.Robot.IsUs) || simDropped;
-        var (combatEventReward, usDebuffPushes, themDropsByUs, scUsDelta, scThemDelta, inactUsDelta) = isE2EV2
-            ? EvaluateE2EV2Events(events)
-            : (EvaluateCombatEvents(events) is var ce ? (ce.RewardDelta, ce.UsDebuffPushes, ce.ThemDropsByUs, 0, 0, 0) : default);
+        var (combatEventReward, usDebuffPushes, themDropsByUs, scUsDelta, scThemDelta, inactUsDelta) = isE2EV3
+            ? EvaluateE2EV3Events(events)
+            : (isE2EV2
+                ? EvaluateE2EV2Events(events)
+                : (EvaluateCombatEvents(events) is var ce ? (ce.RewardDelta, ce.UsDebuffPushes, ce.ThemDropsByUs, 0, 0, 0) : default));
         state.UsDebuffPushes += usDebuffPushes;
         state.ThemDrops += themDropsByUs;
         state.ScoreClockUs += scUsDelta;
@@ -997,7 +1023,7 @@ public static class RlEnvCommand
                 }
             }
 
-            if (isE2EV2)
+            if (isE2EV2Like)
             {
                 reward += stepBuffScores * E2EV2TargetReward + stepBuffLost * E2EV2TargetLostPenalty;
             }
@@ -1017,19 +1043,21 @@ public static class RlEnvCommand
 
             if (usDropped)
             {
-                reward += isE2EV2 ? E2EV2UsDropPenalty : ((isE2EReward || isCombat) ? CombatUsDropPenalty : OurDropPenalty);
+                reward += isE2EV2Like ? E2EV2UsDropPenalty : ((isE2EReward || isCombat) ? CombatUsDropPenalty : OurDropPenalty);
                 state.UsDrops++;
                 state.OffStageTicks = 0;
-                if (isE2EV2)
+                if (isE2EV2Like)
                 {
                     state.HasClearedEdge = false;
                     state.AwaitingRemount = true;
                     state.LeftPlatformSinceDrop = false;
                     state.CampingBaselineEdge = double.NaN;
                     state.CampingIdleTicks = 0;
+                    state.PostBuffCombatIdleTicks = 0;
+                    state.PostBuffThemMinEdge = double.NaN;
                 }
             }
-            if (isE2EV2)
+            if (isE2EV2Like)
             {
                 reward += combatEventReward;
                 if (shieldTriggeredThisStep)
@@ -1066,7 +1094,7 @@ public static class RlEnvCommand
                 state.LastTargetUsContactTick = engine.TickIndex;
             }
 
-            if (isE2EV2)
+            if (isE2EV2Like)
             {
                 var centerOnAfter = engine.Field.OnPlatform(engine.Us.X, engine.Us.Y);
                 var signedEdgeAfter = ScoreBlockExhibition.SignedEdgeDistance(engine.Field, engine.Us.X, engine.Us.Y);
@@ -1165,6 +1193,54 @@ public static class RlEnvCommand
                             {
                                 reward += E2EV2CampingPenaltyPerTick;
                             }
+                        }
+                    }
+                }
+                else if (isE2EV3 && centerOnAfter && state.TargetIndex < 0)
+                {
+                    var themOnAfter = engine.Field.OnPlatform(engine.Them.X, engine.Them.Y);
+                    if (themOnAfter)
+                    {
+                        var themEdgeAfter = engine.Field.DistToNearestEdge(engine.Them.X, engine.Them.Y);
+                        var oppDistAfter = Js.Hypot(engine.Them.X - engine.Us.X, engine.Them.Y - engine.Us.Y);
+                        if (themOnBefore)
+                        {
+                            reward += E2EV3PostBuffOppEdgeScale * (themEdgeBefore - themEdgeAfter);
+                            if (centerOnBefore)
+                            {
+                                reward += E2EV3PostBuffApproachScale * (Math.Max(E2EV3PostBuffApproachClamp, oppDistBefore)
+                                                                        - Math.Max(E2EV3PostBuffApproachClamp, oppDistAfter));
+                            }
+                        }
+                        if (oppDistAfter < E2EV3PostBuffContactDist || themDropsByUs > 0 || usDropped
+                            || double.IsNaN(state.PostBuffThemMinEdge)
+                            || themEdgeAfter < state.PostBuffThemMinEdge - 0.08)
+                        {
+                            state.PostBuffCombatIdleTicks = 0;
+                            state.PostBuffThemMinEdge = double.IsNaN(state.PostBuffThemMinEdge)
+                                ? themEdgeAfter
+                                : Math.Min(state.PostBuffThemMinEdge, themEdgeAfter);
+                        }
+                        else
+                        {
+                            state.PostBuffCombatIdleTicks++;
+                            if (state.PostBuffCombatIdleTicks > E2EV3PostBuffCombatIdleTicks)
+                            {
+                                reward += E2EV3PostBuffCombatIdlePenalty;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        state.PostBuffCombatIdleTicks = 0;
+                        state.PostBuffThemMinEdge = double.NaN;
+                        if (centerOnBefore)
+                        {
+                            var selfCenterDistAfter = Js.Hypot(
+                                engine.Us.X - engine.Field.CenterWorld.X,
+                                engine.Us.Y - engine.Field.CenterWorld.Y);
+                            reward += E2EV3PostBuffCenterHoldScale * (Math.Max(E2EV3PostBuffCenterHoldClamp, selfCenterDistBefore)
+                                                                      - Math.Max(E2EV3PostBuffCenterHoldClamp, selfCenterDistAfter));
                         }
                     }
                 }
@@ -1275,13 +1351,22 @@ public static class RlEnvCommand
                 }
             }
 
-            if (isE2EV2 && state.OffStageTicks >= E2EOffStageMaxTicks)
+            if (isE2EV2Like && state.OffStageTicks >= E2EOffStageMaxTicks)
             {
                 reward += E2EV2OffStageTerminalPenalty;
             }
             var allBuffsOut = ScoreBlockExhibition.FindNearestOnStageBuffIndex(engine) < 0;
-            terminated = allBuffsOut || state.UsDrops >= E2EMaxDrops || state.OffStageTicks >= E2EOffStageMaxTicks || engine.Done;
+            terminated = isE2EV3
+                ? (state.OffStageTicks >= E2EOffStageMaxTicks || engine.Done)
+                : (allBuffsOut || state.UsDrops >= E2EMaxDrops || state.OffStageTicks >= E2EOffStageMaxTicks || engine.Done);
             if (!terminated && state.PolicyTicks >= state.MaxPolicyTicksLimit) truncated = true;
+            if (isE2EV3 && (engine.Done || truncated))
+            {
+                reward += E2EV3TerminalScoreDiffScale * Math.Clamp(
+                    engine.Scores.Us - engine.Scores.Them,
+                    -E2EV3TerminalScoreDiffMax,
+                    E2EV3TerminalScoreDiffMax);
+            }
             if ((terminated || truncated) && state.TargetBlockScores > 0 && state.LastScoredTargetIndex >= 0
                 && state.LastScoredTargetIndex < state.InitialBlockPositions.Length)
             {
@@ -1551,6 +1636,52 @@ public static class RlEnvCommand
         return (delta, debuffPushes, themDropsByUs, scoreClockUs, scoreClockThem, inactivityUs);
     }
 
+    internal static (double RewardDelta, int UsDebuffPushes, int ThemDropsByUs,
+        int ScoreClockUs, int ScoreClockThem, int InactivityUs) EvaluateE2EV3Events(
+        IEnumerable<CoreEvent> events)
+    {
+        var debuffPushes = 0;
+        var themDropsByUs = 0;
+        var scoreClockUs = 0;
+        var scoreClockThem = 0;
+        var inactivityUs = 0;
+        var delta = 0.0;
+        foreach (var e in events)
+        {
+            if (e.Kind == EventKind.BlockScore && !e.Neutral && e.Robot.IsUs
+                && string.Equals(EventStringField(e, "kind"), "debuff", StringComparison.Ordinal))
+            {
+                debuffPushes++;
+                delta += E2EV2DebuffPushPenalty;
+            }
+            else if (e.Kind == EventKind.Drop && !e.Neutral && !e.Robot.IsUs
+                && string.Equals(EventStringField(e, "scorer"), RoleNames.Us, StringComparison.Ordinal))
+            {
+                themDropsByUs++;
+                delta += E2EV3ThemDropReward;
+            }
+            else if (e.Kind == EventKind.ScoreClock && !e.Neutral)
+            {
+                if (e.Robot.IsUs)
+                {
+                    delta += E2EV3ScoreClockDelta;
+                    scoreClockUs++;
+                }
+                else
+                {
+                    delta -= E2EV3ScoreClockDelta;
+                    scoreClockThem++;
+                }
+            }
+            else if (e.Kind == EventKind.Inactivity && !e.Neutral && e.Robot.IsUs)
+            {
+                delta += E2EV2InactivityPenalty;
+                inactivityUs++;
+            }
+        }
+        return (delta, debuffPushes, themDropsByUs, scoreClockUs, scoreClockThem, inactivityUs);
+    }
+
     private static string? EventBlockName(CoreEvent e) => EventStringField(e, "block");
 
     private static string? EventStringField(CoreEvent e, string propertyName)
@@ -1718,7 +1849,7 @@ public static class RlEnvCommand
             info["them_pack"] = state.Scenario.Vehicles?.GetValueOrDefault(RoleNames.Them)?.CollisionPack
                                 ?? "default";
         }
-        if (state.RewardVariant == RewardE2EV2)
+        if (state.RewardVariant is RewardE2EV2 or RewardE2EV3)
         {
             info["sim_drops"] = state.SimDrops;
             info["inactivity_penalties"] = state.InactivityPenalties;

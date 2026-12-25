@@ -1026,7 +1026,8 @@ public partial class SettingsPanel : Control
                 ("默认内置 (builtin)", ControllerModes.BuiltIn),
                 ("稳健守台 (guardian)", ControllerModes.Guardian),
                 ("激进推人 (aggressor)", ControllerModes.Aggressor),
-                ("极速清块 (rusher)", ControllerModes.Rusher));
+                ("极速清块 (rusher)", ControllerModes.Rusher),
+                ("保持 RL 全程接管 (rl)", ControllerModes.StayRl));
             fallback.TooltipText = "仅外部 RL 展演模式生效：台上增益块全部清完交回 FSM 后的接管风格（非默认风格自动启用攻势避减益块）。";
             fallbackRow.AddChild(fallback);
             _usFallbackRow = fallbackRow;

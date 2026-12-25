@@ -20,7 +20,7 @@ MAX_POLICY_TICKS = 2400
 #: Supported observation profiles and their exact flattened lengths.
 OBSERVATION_DIMS = {"v1": 11, "v2": 26, "v3_e2e": 32, "v4_e2e": 42}
 #: Supported reward variants.
-REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1", "e2e-v2")
+REWARD_VARIANTS = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1", "e2e-v2", "e2e-v3")
 
 
 class ObservationStacker:

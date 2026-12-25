@@ -34,7 +34,7 @@ TRAIN_CONFIG_FIELDS = (
 )
 
 #: 与 train.py --reward 的 choices 保持一致 (argparse 不校验默认值, 这里显式校验)。
-REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1", "e2e-v2")
+REWARD_CHOICES = ("v4", "aggression-v1", "aggression-v2", "aggression-v3", "combat-v1", "e2e-v1", "e2e-v2", "e2e-v3")
 OBS_PROFILE_CHOICES = ("v1", "v2", "v3_e2e", "v4_e2e")
 START_PHASE_CHOICES = ("score_block", "t0")
 DR_CHOICES = ("off", "mild", "heavy", "mixed")

@@ -249,9 +249,10 @@ public static class SettingsValidationMessages
             {
                 return "清块后接管风格目前仅支持我方控制器（usController）。";
             }
-            if (body == $"{name}.fallbackController must be 'builtin', 'guardian', 'aggressor' or 'rusher'.")
+            if (body == $"{name}.fallbackController must be 'builtin', 'guardian', 'aggressor', 'rusher' or 'rl'."
+                || body == $"{name}.fallbackController must be 'builtin', 'guardian', 'aggressor' or 'rusher'.")
             {
-                return $"{role}清块后接管风格不受支持：只能为 builtin / guardian / aggressor / rusher。";
+                return $"{role}清块后接管风格不受支持：只能为 builtin / guardian / aggressor / rusher / rl。";
             }
         }
         return null;
